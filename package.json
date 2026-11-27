@@ -1,0 +1,27 @@
+{
+  "name": "furefjellet",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node tests/visual.mjs"
+  },
+  "devDependencies": {
+    "@napi-rs/canvas": "^1.2.1",
+    "geotiff": "^3.0.5",
+    "pdfjs-dist": "^6.5.438",
+    "playwright-core": "^1.65.1",
+    "sharp": "^0.35.5",
+    "vite": "^8.3.8"
+  },
+  "dependencies": {
+    "gsap": "^3.15.1",
+    "lenis": "^1.3.28",
+    "n8ao": "^2.1.0",
+    "postprocessing": "^6.35.6",
+    "three": "0.160.1"
+  }
+}

@@ -1,0 +1,960 @@
+// 3D: ekte terreng (Kartverket DTM + plankart) med en stilisert volummodell av delfeltene i områdeplanen.
+// Alt i modellen er illustrasjon – endelig arkitektur og boligtyper er ikke fastlåst.
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { N8AOPass } from 'n8ao';
+import project from './data/project.js';
+import { camState } from './scroll.js';
+import { loadGLB, loadHDR } from './model.js';
+import { url, has } from './assets.js';
+
+const coarse = matchMedia('(pointer: coarse)').matches;
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const canvas = document.getElementById('scene');
+const signalReady = () => { window.__sceneReady = true; window.dispatchEvent(new Event('scene-ready')); };
+
+let renderer = null;
+try {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: true, powerPreference: 'high-performance' });
+} catch (e) {
+  document.documentElement.classList.add('no-webgl');
+  signalReady();
+}
+if (renderer) main(renderer).catch(e => { console.error('3D kunne ikke starte:', e); document.documentElement.classList.add('no-webgl'); signalReady(); });
+
+// 16-bit gråtone-PNG (radfilter 0) fra scripts/build-terrain.mjs -> høyder i meter
+async function loadHeights(file, meta) {
+  const buf = new Uint8Array(await (await fetch(url(file))).arrayBuffer()), dv = new DataView(buf.buffer), idat = [];
+  for (let p = 8; p < buf.length;) { const len = dv.getUint32(p); if (String.fromCharCode(...buf.subarray(p + 4, p + 8)) === 'IDAT') idat.push(buf.subarray(p + 8, p + 8 + len)); p += 12 + len; }
+  const raw = new Uint8Array(await new Response(new Blob(idat).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+  const W = meta.width, row = 1 + W * 2, h = new Float32Array(W * meta.height);
+  for (let y = 0; y < meta.height; y++) {
+    if (raw[y * row] !== 0) throw new Error('terrain.png må ha radfilter 0 (kjør scripts/build-terrain.mjs)');
+    for (let x = 0; x < W; x++) { const o = y * row + 1 + x * 2; h[y * W + x] = ((raw[o] << 8) | raw[o + 1]) / meta.scale; }
+  }
+  return h;
+}
+const loadImage = file => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url(file); });
+const pixels = (img, n) => { const c = document.createElement('canvas'); c.width = c.height = n; const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0, n, n); return x.getImageData(0, 0, n, n).data; };
+
+async function main(renderer) {
+  const { smoothstep, lerp, clamp } = THREE.MathUtils;
+  const meta = await (await fetch(url('/models/terrain.json'))).json();
+  const [heights, maskImg, planImg, orthoImg] = await Promise.all([loadHeights('/models/terrain.png', meta), loadImage('/models/terrain-mask.png'), loadImage('/models/plankart.webp'), has('/models/ortofoto.webp') ? loadImage('/models/ortofoto.webp').catch(() => null) : null]);
+  const S = 44, U = S / meta.size, VX = 1.5, VY = U * VX, BOT = -1.05; // 1 enhet ≈ 22,7 m; høyder overdrives 1,5×
+  const N = meta.width, WL = 0.25 * VY; // vannflate litt over 0 moh.
+
+  // ---------- Renderer ----------
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.debug.checkShaderErrors = false;
+  renderer.setClearColor(0x000000, 0);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap; // færre oppslag enn PCFSoft, og bruker shadow.radius (PCFSoft ignorerer den)
+  renderer.shadowMap.autoUpdate = false;
+
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.Fog(0x12232a, 46, 98);
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -90, 220);
+  const world = new THREE.Group(); scene.add(world);
+
+  // ---------- Koordinater ----------
+  const toW = (e, n) => [(e - meta.origin.e) * U - S / 2, (meta.origin.n + meta.size - n) * U - S / 2];
+  const hAt = (x, z) => { // bilineær høyde (meter) i verdenskoordinater
+    const gx = clamp((x + S / 2) / S * N - 0.5, 0, N - 1.001), gy = clamp((z + S / 2) / S * N - 0.5, 0, N - 1.001), x0 = gx | 0, y0 = gy | 0, fx = gx - x0, fy = gy - y0, i = y0 * N + x0;
+    return lerp(lerp(heights[i], heights[i + 1], fx), lerp(heights[i + N], heights[i + N + 1], fx), fy);
+  };
+  const yAt = (x, z) => hAt(x, z) * VY;
+  const groundY = (x, z) => { const h = hAt(x, z); return h * VY - 0.32 * (1 - smoothstep(h, 0, 1.6)); }; // sjøbunnen senkes godt under vannflaten
+  const planPx = pixels(planImg, 512), maskPx = pixels(maskImg, N);
+  // Rutenett og symboler i plankartet ble tolket som lave «øyer» i sjøen: estimerte lave piksler omgitt av mye sjø settes til 0
+  for (let pass = 0; pass < 3; pass++) for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const i = y * N + x; if (maskPx[i * 4] > 64 || heights[i] > 3 || heights[i] === 0) continue;
+    let sea = 0, tot = 0;
+    for (let dy = -6; dy <= 6; dy += 2) for (let dx = -6; dx <= 6; dx += 2) { const yy = y + dy, xx = x + dx; if (yy < 0 || xx < 0 || yy >= N || xx >= N) continue; tot++; if (heights[yy * N + xx] === 0) sea++; }
+    if (sea / tot > 0.3) heights[i] = 0;
+  }
+  const planAt = (x, z) => { const px = clamp(((x + S / 2) / S * 512) | 0, 0, 511), py = clamp(((z + S / 2) / S * 512) | 0, 0, 511), i = (py * 512 + px) * 4; return [planPx[i], planPx[i + 1], planPx[i + 2]]; };
+  const isGreen = ([r, g, b]) => g > r + 18 && g > b + 10;
+  
+  // ---------- Lys ----------
+  const hemi = new THREE.HemisphereLight(0xf3f1e8, 0x3b4a3a, 0.9); scene.add(hemi);
+  const sun = new THREE.DirectionalLight(0xfff0dc, 3.0); sun.castShadow = true;
+  const sm = coarse ? 2048 : 3072; sun.shadow.mapSize.set(sm, sm);
+  Object.assign(sun.shadow.camera, { left: -25, right: 25, top: 25, bottom: -25, near: 1, far: 110 });
+  sun.shadow.bias = -0.00025; sun.shadow.normalBias = 0.015; sun.shadow.radius = 1.5;
+  scene.add(sun, sun.target);
+
+  // ---------- Terreng (500×500 høydepunkter) ----------
+  const SEG = 380, tg = new THREE.PlaneGeometry(S, S, SEG, SEG).rotateX(-Math.PI / 2), tp = tg.attributes.position;
+  for (let i = 0; i < tp.count; i++) tp.setY(i, groundY(tp.getX(i), tp.getZ(i)));
+  tg.computeVertexNormals();
+  const orthoPx = orthoImg ? pixels(orthoImg, 512) : null;
+  const orthoAt = (x, z) => { if (!orthoPx) return null; const px = clamp(((x + S / 2) / S * 512) | 0, 0, 511), py = clamp(((z + S / 2) / S * 512) | 0, 0, 511), i = (py * 512 + px) * 4; return [orthoPx[i], orthoPx[i + 1], orthoPx[i + 2]]; };
+  // Skogbelter: mørk vegetasjon i flyfotoet (ellers grønt i plankartet), glattet til myke flater
+  const FN = 192, forestF = new Float32Array(FN * FN);
+  {
+    const raw = new Float32Array(FN * FN);
+    for (let j = 0; j < FN; j++) for (let i = 0; i < FN; i++) {
+      const x = (i + 0.5) / FN * S - S / 2, z = (j + 0.5) / FN * S - S / 2, o = orthoAt(x, z);
+      raw[j * FN + i] = (o ? o[1] >= o[0] && o[1] >= o[2] - 4 && (o[0] + o[1] + o[2]) / 3 < 95 : isGreen(planAt(x, z))) && hAt(x, z) > 2 ? 1 : 0;
+    }
+    for (let j = 0; j < FN; j++) for (let i = 0; i < FN; i++) { let s = 0, n = 0; for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) { const a = i + dx, b = j + dy; if (a < 0 || b < 0 || a >= FN || b >= FN) continue; s += raw[b * FN + a]; n++; } forestF[j * FN + i] = s / n; }
+  }
+  const gridAt = (arr, x, z, n = N) => { const gx = clamp((x + S / 2) / S * n - 0.5, 0, n - 1.001), gy = clamp((z + S / 2) / S * n - 0.5, 0, n - 1.001), x0 = gx | 0, y0 = gy | 0, fx = gx - x0, fy = gy - y0, i = y0 * n + x0; return lerp(lerp(arr[i], arr[i + 1], fx), lerp(arr[i + n], arr[i + n + 1], fx), fy); };
+  const forestAt = (x, z) => gridAt(forestF, x, z, FN);
+  // Arkitektmodell-palett: matt kalkstein/bjørk, salvie kun svakt i skogbeltene
+  const cols = new Float32Array(tp.count * 3), c = new THREE.Color();
+  const C = { lime: new THREE.Color(0xd8d2c5), sage: new THREE.Color(0x87947c), seabed: new THREE.Color(0x55665f) };
+  for (let i = 0; i < tp.count; i++) {
+    const x = tp.getX(i), z = tp.getZ(i), hm = hAt(x, z);
+    c.copy(C.lime).lerp(C.sage, smoothstep(forestAt(x, z), 0.2, 0.75) * 0.62);
+    if (hm < 0.25) c.copy(C.seabed);
+    cols.set([c.r, c.g, c.b], i * 3);
+  }
+  tg.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  tg.setAttribute('aH', new THREE.BufferAttribute(Float32Array.from({ length: tp.count }, (_, i) => hAt(tp.getX(i), tp.getZ(i))), 1)); // høyde i meter (moh.) for kotene
+  const tex = img => { const t = new THREE.Texture(img); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy()); t.needsUpdate = true; return t; };
+  const TU = { uNoise: { value: null }, uPlan: { value: tex(planImg) }, uPlanK: { value: 0 }, uGreen: { value: 0 }, uRoad: { value: 0 } };
+  // Forhåndsberegnet, repeterende fbm-støy (R, G, B = tre uavhengige felt) – én teksturoppslag i stedet for dusinvis av sin() per piksel
+  const noiseTex = (() => {
+    const n = 256, d = new Uint8Array(n * n * 4); let seed = 11;
+    const rand = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+    const octs = [8, 16, 32, 64], w = [0.45, 0.28, 0.17, 0.1];
+    for (let ch = 0; ch < 3; ch++) {
+      const lats = octs.map(L => Float32Array.from({ length: L * L }, rand));
+      for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+        let v = 0;
+        octs.forEach((L, k) => { const fx = x / n * L, fy = y / n * L, ix = fx | 0, iy = fy | 0, ux = fx - ix, uy = fy - iy, sx = ux * ux * (3 - 2 * ux), sy = uy * uy * (3 - 2 * uy), a = lats[k], at = (i, j) => a[(j % L) * L + (i % L)];
+          v += w[k] * lerp(lerp(at(ix, iy), at(ix + 1, iy), sx), lerp(at(ix, iy + 1), at(ix + 1, iy + 1), sx), sy); });
+        d[(y * n + x) * 4 + ch] = v * 255;
+      }
+    }
+    const t = new THREE.DataTexture(d, n, n); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.needsUpdate = true; return t;
+  })();
+  TU.uNoise.value = noiseTex;
+  const NOISE = 'uniform sampler2D uNoise; float fbm(vec2 p){ return texture2D(uNoise, p * 0.125).r; }\n';
+  const lin = hex => { const k = new THREE.Color(hex); return `vec3(${k.r.toFixed(4)}, ${k.g.toFixed(4)}, ${k.b.toFixed(4)})`; };
+  const terrainMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94, metalness: 0 });
+  terrainMat.onBeforeCompile = sh => {
+    Object.assign(sh.uniforms, TU);
+    sh.vertexShader = 'attribute float aH; varying vec2 vPU; varying float vH; varying vec3 vTW, vTN;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvPU = uv; vH = aH; vTW = (modelMatrix * vec4(position, 1.0)).xyz; vTN = normal;');
+    sh.fragmentShader = 'uniform sampler2D uPlan; uniform float uPlanK, uGreen, uRoad; varying vec2 vPU; varying float vH; varying vec3 vTW, vTN;\n' + NOISE +
+      // kote hver `step` meter, bredde w i skjermpiksler; tones ut før linjene blir tettere enn pikslene (ingen flimmer)
+      'float iso(float h, float step, float w){ float q = h / step, f = max(fwidth(q), 1e-5), d = abs(fract(q - 0.5) - 0.5) / f; return (1.0 - smoothstep(w * 0.5 - 0.5, w * 0.5 + 0.5, d)) * (1.0 - smoothstep(0.22, 0.45, f)); }\n' + sh.fragmentShader
+      .replace('#include <color_fragment>', `#include <color_fragment>
+      float land = smoothstep(0.6, 1.2, vH);
+      // lys granitt med lagdelt steinstruktur i bratte skrenter
+      float rock = smoothstep(0.2, 0.34, 1.0 - vTN.y) * land;
+      if (rock > 0.0) { // steinstruktur bare i skrentene: sparer tre teksturoppslag på flatene (MSAA kjører denne flere ganger per piksel)
+        float g1 = fbm(vTW.xz * 6.0), g2 = fbm(vTW.xz * 31.0), strata = fbm(vec2(vTW.y * 22.0, (vTW.x + vTW.z) * 1.6));
+        diffuseColor.rgb = mix(diffuseColor.rgb, ${lin(0xbdb8ad)} * (0.74 + 0.28 * g1 + 0.22 * g2) * (0.84 + 0.32 * strata), rock);
+      }
+      diffuseColor.rgb *= 0.96 + 0.08 * fbm(vTW.xz * 70.0);
+      if (uPlanK > 0.001) { // plankartet, dempet til å kle kalksteinen – av i Oversikt og Fjordutsikt
+      vec3 pc = texture2D(uPlan, vPU).rgb;
+      float lum = dot(pc, vec3(0.299, 0.587, 0.114));
+      float green = smoothstep(0.03, 0.12, pc.g - max(pc.r, pc.b) * 0.9);
+      float yellow = smoothstep(0.12, 0.35, min(pc.r, pc.g) - pc.b);
+      vec3 soft = mix(vec3(lum), pc, 0.35) * 0.55 + diffuseColor.rgb * 0.42;
+      soft = mix(soft, ${lin(0xcdb98e)} * (0.7 + 0.35 * lum), yellow * 0.75);
+      soft = mix(soft, ${lin(0x839a79)} * (0.65 + 0.5 * lum), green * 0.8);
+      vec3 plan = mix(soft, mix(diffuseColor.rgb * 0.82, ${lin(0x87947c)} * (0.66 + 0.4 * lum), green), uGreen); // grønt-lag: bare grønnstrukturen i farger
+      plan = mix(plan, diffuseColor.rgb * (0.7 + 0.18 * lum), uRoad);  // veg-lag: rolig grunn, 3D-veiene løftes frem
+      diffuseColor.rgb = mix(diffuseColor.rgb, plan, uPlanK * land);
+      }
+      // CNC-freste koter: hver 2. m fint, hver 10. m tydelig, aldri under vann
+      float k2 = iso(vH, 2.0, 1.0), k10 = iso(vH, 10.0, 1.7);
+      diffuseColor.rgb *= 1.0 - land * max(k2 * 0.2, k10 * 0.42);`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+      { // svakt trappet relieff: en smal frest kant under hver 2-meterskote fanger lyset
+        float q = vH / 2.0, f = fwidth(q), riser = smoothstep(0.72, 0.92, fract(q)) * (1.0 - smoothstep(0.12, 0.3, f)) * smoothstep(0.6, 1.2, vH);
+        vec3 side = vec3(vTN.x, 0.0, vTN.z); side /= max(length(side), 1e-4);
+        normal = normalize(normal + (viewMatrix * vec4(side * (riser - 0.18) * 0.55 * smoothstep(0.005, 0.04, 1.0 - vTN.y), 0.0)).xyz);
+        vec2 gn = texture2D(uNoise, vTW.xz * 3.25).gb - 0.5;
+        normal = normalize(normal + (viewMatrix * vec4(gn.x, 0.0, gn.y, 0.0)).xyz * (0.04 + 0.42 * smoothstep(0.2, 0.4, 1.0 - vTN.y))); }`);
+  };
+  const terrain = new THREE.Mesh(tg, terrainMat); terrain.receiveShadow = true; terrain.castShadow = true; world.add(terrain);
+
+  // Slank utstillingsplate: matte, mørke snittvegger etter terrengprofilen og en tynn bronselist (skjules i Fjordutsikt)
+  const plinth = [];
+  {
+    const pos = [], idx = [], half = S / 2, st = S / SEG;
+    [i => [-half + i * st, -half], i => [half, -half + i * st], i => [half - i * st, half], i => [-half, half - i * st]].forEach(fn => {
+      const b = pos.length / 3;
+      for (let i = 0; i <= SEG; i++) { const [x, z] = fn(i); pos.push(x, Math.max(groundY(x, z), WL), z, x, BOT, z); if (i < SEG) { const k = b + i * 2; idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2); } }
+    });
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
+    const skirt = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0x18242a, roughness: 0.95, side: THREE.DoubleSide })); world.add(skirt);
+    const lip = new THREE.Mesh(new THREE.BoxGeometry(S + 0.1, 0.07, S + 0.1), new THREE.MeshStandardMaterial({ color: 0x6e5c46, roughness: 0.5, metalness: 0.35 })); lip.position.y = BOT - 0.035; world.add(lip);
+    plinth.push(skirt, lip);
+  }
+
+  // ---------- Herdlefjorden ----------
+  // Avstand til land (verdensenheter) per rutenettpunkt: to-pass avstandstransform, brukes til dybdefarge og strandlinje
+  const shoreD = new Float32Array(N * N);
+  {
+    const INF = 1e9, d = shoreD, D1 = 1, D2 = Math.SQRT2;
+    for (let i = 0; i < N * N; i++) d[i] = heights[i] > 0.4 ? 0 : INF;
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const i = y * N + x; if (x) d[i] = Math.min(d[i], d[i - 1] + D1); if (y) { d[i] = Math.min(d[i], d[i - N] + D1); if (x) d[i] = Math.min(d[i], d[i - N - 1] + D2); if (x < N - 1) d[i] = Math.min(d[i], d[i - N + 1] + D2); } }
+    for (let y = N - 1; y >= 0; y--) for (let x = N - 1; x >= 0; x--) { const i = y * N + x; if (x < N - 1) d[i] = Math.min(d[i], d[i + 1] + D1); if (y < N - 1) { d[i] = Math.min(d[i], d[i + N] + D1); if (x < N - 1) d[i] = Math.min(d[i], d[i + N + 1] + D2); if (x) d[i] = Math.min(d[i], d[i + N - 1] + D2); } }
+    for (let i = 0; i < N * N; i++) d[i] = Math.min(d[i], 400) * S / N;
+  }
+  const waterU = { uT: { value: 0 }, uSunD: { value: new THREE.Vector3(0, 1, 0) }, uSunC: { value: new THREE.Color() }, uGl: { value: 1 }, uShal: { value: new THREE.Color(0x3d6e72) }, uDeep: { value: new THREE.Color(0x13303c) }, uSky: { value: new THREE.Color(0xb9c6cc) }, uVista: { value: 0 } };
+  const wg = new THREE.PlaneGeometry(S, S, 200, 200).rotateX(-Math.PI / 2);
+  { const p = wg.attributes.position; wg.setAttribute('aDepth', new THREE.BufferAttribute(Float32Array.from({ length: p.count }, (_, i) => gridAt(shoreD, p.getX(i), p.getZ(i))), 1)); }
+  const waterMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.3, metalness: 0.05, transparent: true });
+  waterMat.onBeforeCompile = sh => {
+    Object.assign(sh.uniforms, waterU);
+    sh.vertexShader = 'attribute float aDepth; varying float vDep; varying vec3 vWp; varying vec2 vLoc;\n' + sh.vertexShader.replace('#include <begin_vertex>', `vec3 transformed = position; vDep = aDepth; vLoc = position.xz; vWp = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
+    sh.fragmentShader = `uniform float uT, uGl, uVista; uniform vec3 uSunD, uSunC, uShal, uDeep, uSky; varying float vDep; varying vec3 vWp; varying vec2 vLoc;
+      float wh(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float wn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(wh(i), wh(i + vec2(1.0, 0.0)), f.x), mix(wh(i + vec2(0.0, 1.0)), wh(i + vec2(1.0, 1.0)), f.x), f.y); }\n` + sh.fragmentShader
+      .replace('#include <color_fragment>', `diffuseColor.rgb = mix(uShal, uDeep, smoothstep(0.08, 3.2, vDep));
+        // tynn, lys strandlinje der vannet møter land
+        float shore = 1.0 - smoothstep(0.035, 0.035 + max(fwidth(vDep) * 1.5, 0.03), vDep);
+        diffuseColor.rgb = mix(diffuseColor.rgb, ${lin(0xcfd8d4)}, shore * 0.75);
+        diffuseColor.a = max(mix(0.86, 0.98, smoothstep(0.1, 1.2, vDep)), shore) * (1.0 - uVista * smoothstep(${(S * 0.36).toFixed(2)}, ${(S * 0.49).toFixed(2)}, max(abs(vLoc.x), abs(vLoc.y))));`)
+      .replace('#include <emissivemap_fragment>', `vec3 Vw = isOrthographic ? vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]) : normalize(cameraPosition - vWp);
+        vec2 q = vWp.xz * vec2(2.2, 3.4), rp = vec2(wn(q + uT * 0.3) - 0.5, wn(q.yx * 1.1 - uT * 0.27) - 0.5) * 0.09 + vec2(wn(q * 2.7 - uT * 0.5) - 0.5, wn(q.yx * 3.1 + uT * 0.55) - 0.5) * 0.035; // rolige krusninger: små normalutslag gir ingen hvite flekker
+        vec3 Nw = normalize(vec3(rp.x, 1.0, rp.y));
+        vec3 Hs = normalize(Vw + uSunD); Hs = normalize(vec3(Hs.x * 0.35, Hs.y, Hs.z * 0.35));
+        totalEmissiveRadiance += uSunC * pow(max(dot(Nw, Hs), 0.0), 520.0) * uGl * 0.3;
+        totalEmissiveRadiance += uSky * pow(1.0 - max(dot(normalize(vec3(rp.x * 0.5, 1.0, rp.y * 0.5)), Vw), 0.0), 3.0) * 0.26 * smoothstep(0.1, 0.6, vDep); // himmelrefleksjon`)
+      .replace('#include <opaque_fragment>', 'outgoingLight = min(outgoingLight, vec3(1.5));\n#include <opaque_fragment>');
+  };
+  const water = new THREE.Mesh(wg, waterMat); water.position.y = WL; water.receiveShadow = true; world.add(water);
+
+  // ---------- Materialer for arkitektmodellen ----------
+  const std = (color, roughness = 0.85, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness, ...extra });
+  const warm = { color: 0x22313a, roughness: 0.2, metalness: 0.55 };
+  const M = {
+    timber: std(0xc69768, 0.72), lime: std(0xeae5dc, 0.82), stone: std(0x8d877c, 0.96),
+    roof: std(0x394247, 0.68, { metalness: 0.2 }), plinth: std(0x595650, 0.92), rail: std(0xb9c0c1, 0.35, { metalness: 0.4 }),
+    glass: std(warm.color, warm.roughness, { metalness: warm.metalness }), glassLit: std(warm.color, warm.roughness, { metalness: warm.metalness, emissive: 0xffbd73, emissiveIntensity: 0 }),
+    paving: std(0xaaa599, 0.95, { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), lawn: std(0x87947c, 1, { polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }),
+    context: std(0x26353c, 0.9), deck: std(0x9c8a70, 0.85),
+    future: std(0xffffff, 0.6, { transparent: true, opacity: 0.14, depthWrite: false }), path: std(0xb7a58a, 1),
+    lamp: new THREE.MeshStandardMaterial({ color: 0x4a4e50, emissive: 0xffbd73, emissiveIntensity: 0, roughness: 0.5 })
+  };
+  const edgeMat = new THREE.LineDashedMaterial({ color: 0xffffff, transparent: true, opacity: 0.7, dashSize: 0.06, gapSize: 0.05 }); // stiplet = fremtidig, ikke regulert i detalj
+  const m2 = U; // én meter i verdensenheter
+  const slopeAz = (x, z) => Math.atan2(yAt(x + 0.3, z) - yAt(x - 0.3, z), yAt(x, z + 0.3) - yAt(x, z - 0.3)); // retning oppover bakken
+  const rng = (() => { let s = 7; return () => { s = s * 16807 % 2147483647; return s / 2147483647; }; })();
+
+  // ---------- 3D-veier og turstier (traseer avlest fra plankartet, piksler i 2048×2048) ----------
+  const pxW = ([px, py]) => [px / 2048 * S - S / 2, py / 2048 * S - S / 2];
+  const ROADS = [ // [bredde, punkter]
+    [0.36, [[1938, 4], [1928, 60], [1908, 200], [1893, 320], [1880, 430], [1868, 555], [1848, 620], [1823, 720], [1816, 820], [1823, 920], [1848, 1000], [1873, 1100], [1908, 1190], [1960, 1262], [2040, 1310]]], // FV564
+    [0.3, [[1868, 555], [1748, 520], [1628, 480], [1558, 425], [1478, 362], [1398, 340], [1338, 362], [1300, 405], [1250, 490], [1190, 600], [1150, 710], [1115, 800], [1080, 900], [1040, 980], [990, 1070], [920, 1120], [840, 1135], [770, 1120], [700, 1090], [680, 1068]]], // hovedveien: B4, B3
+    [0.22, [[1628, 480], [1578, 560], [1538, 640], [1498, 730], [1448, 800], [1414, 868], [1380, 925]]], // BH
+    [0.22, [[1848, 990], [1760, 1000], [1690, 1042], [1615, 1042], [1565, 1008], [1498, 968], [1470, 1010], [1482, 1095], [1520, 1180]]], // B1
+    [0.2, [[1150, 710], [1092, 694], [1040, 642], [1010, 560], [970, 480], [940, 400]]], // B3 nord og B/T
+    [0.2, [[1050, 978], [1000, 970], [958, 940], [910, 920], [868, 888], [820, 855], [785, 845]]], // B3 sør
+    [0.15, [[958, 940], [985, 885], [1040, 842], [1038, 790]]], // B3 tun
+    [0.18, [[1135, 820], [1176, 882], [1180, 970], [1160, 1050], [1120, 1108], [1060, 1120], [1030, 1088], [1012, 1042], [1040, 980]]] // B2
+  ];
+  const PATHS = [
+    [[232, 760], [292, 812], [312, 930], [372, 1032], [396, 1130], [500, 1222], [602, 1320], [692, 1432], [792, 1528], [902, 1588], [1012, 1600], [1130, 1640], [1230, 1700]], // kyststien
+    [[680, 1068], [610, 1130], [560, 1215], [500, 1222]], [[1380, 925], [1330, 1040], [1230, 1130], [1160, 1050]]
+  ];
+  const RB = pxW([1868, 555]), RBR = 0.52; // ny rundkjøring ved Mjåtveitmarka
+  const RBY = Math.max(...Array.from({ length: 25 }, (_, i) => { const a = i / 24 * 6.2832, r = i % 2 ? RBR + 0.15 : RBR * 0.5; return groundY(RB[0] + Math.cos(a) * r, RB[1] + Math.sin(a) * r); }), WL) + 0.05;
+  const RM = 880, roadMask = new Uint8Array(RM * RM);
+  const roadAt = (x, z) => roadMask[clamp(((z + S / 2) / S * RM) | 0, 0, RM - 1) * RM + clamp(((x + S / 2) / S * RM) | 0, 0, RM - 1)];
+  const stamp = (x, z, r) => { const k = RM / S, cx = (x + S / 2) * k, cz = (z + S / 2) * k, R = r * k; for (let j = Math.floor(cz - R); j <= cz + R; j++) for (let i = Math.floor(cx - R); i <= cx + R; i++) if (i >= 0 && j >= 0 && i < RM && j < RM && (i - cx) ** 2 + (j - cz) ** 2 <= R * R) roadMask[j * RM + i] = 1; };
+  // Hevet bånd med kanter: høydeprofilen er maks-utvidet og deretter glattet, så båndet er mykt og aldri havner under bakken
+  function ribbon(pts, width, { closed = false, lift = 0.035, flat = null } = {}) {
+    const curve = new THREE.CatmullRomCurve3(pts.map(([x, z]) => new THREE.Vector3(x, 0, z)), closed, 'centripetal');
+    const n = Math.ceil(curve.getLength() / 0.07), S4 = [];
+    for (let i = 0; i <= n; i++) {
+      const q = curve.getPointAt(i / n), t = curve.getTangentAt(i / n), nx = -t.z * width / 2, nz = t.x * width / 2;
+      const raw = Math.max(WL, ...[-1, -0.5, 0, 0.5, 1].map(k => groundY(q.x + nx * k, q.z + nz * k)));
+      S4.push({ x: q.x, z: q.z, nx, nz, raw });
+    }
+    const R = 6, win = (a, i, f) => f(a.slice(Math.max(0, i - R), i + R + 1));
+    const hi = S4.map((_, i) => win(S4, i, w => Math.max(...w.map(s => s.raw))));
+    const ys = hi.map((_, i) => win(hi, i, w => w.reduce((s, v) => s + v, 0) / w.length) + lift);
+    const pos = [], u = [], idx = [], line = [];
+    S4.forEach((s, i) => {
+      let y = ys[i];
+      if (flat === null) y = lerp(y, Math.max(RBY, s.raw + lift), 1 - smoothstep(Math.hypot(s.x - RB[0], s.z - RB[1]), RBR, RBR + 1.1)); else y = flat;
+      line.push(new THREE.Vector3(s.x, y, s.z)); stamp(s.x, s.z, width / 2 + 0.05);
+      [[1, -0.12, 2], [1, 0, 1], [-1, 0, -1], [-1, -0.12, -2]].forEach(([k, dy, uu]) => { pos.push(s.x + s.nx * k, y + dy, s.z + s.nz * k); u.push(uu); });
+      if (i < n) for (let k = 0; k < 3; k++) { const a = i * 4 + k, b = a + 4; idx.push(a, b, a + 1, a + 1, b, b + 1); }
+    });
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('aU', new THREE.Float32BufferAttribute(u, 1)); g.setIndex(idx);
+    const flatG = g.toNonIndexed(); flatG.computeVertexNormals();
+    return { g: flatG, line };
+  }
+  const roadMat = (base, edge) => {
+    const m = new THREE.MeshStandardMaterial({ color: base, roughness: 0.9, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+    m.onBeforeCompile = sh => {
+      sh.vertexShader = 'attribute float aU; varying float vU;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvU = aU;');
+      sh.fragmentShader = 'varying float vU;\n' + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+        float au = abs(vU), aw = max(fwidth(au), 1e-4); diffuseColor.rgb = mix(diffuseColor.rgb, ${lin(edge)}, smoothstep(0.76 - aw, 0.76 + aw, au));`);
+    };
+    return m;
+  };
+  const asphalt = roadMat(0x6f7374, 0xd9d6cc), trail = roadMat(0xece6d6, 0xc9c1ad), roadLines = [];
+  {
+    const add = (list, mat) => { const m = new THREE.Mesh(mergeGeometries(list), mat); m.receiveShadow = true; world.add(m); };
+    add(ROADS.map(([w, pts], i) => { const r = ribbon(pts.map(pxW), w, { lift: 0.035 + i * 0.0015 }); roadLines.push({ w, line: r.line }); return r.g; })
+      .concat(ribbon(Array.from({ length: 12 }, (_, i) => [RB[0] + Math.cos(i / 12 * 6.2832) * RBR, RB[1] + Math.sin(i / 12 * 6.2832) * RBR]), 0.3, { closed: true, flat: RBY + 0.015 }).g), asphalt);
+    const isle = new THREE.Mesh(new THREE.CylinderGeometry(RBR - 0.15, RBR - 0.15, 0.2, 40), M.lawn); isle.position.set(RB[0], RBY - 0.07, RB[1]); isle.receiveShadow = true; world.add(isle); stamp(...RB, RBR + 0.2);
+    // turstier: punkter som havner i sjøen skyves opp på land
+    const ashore = ([x, z]) => { for (let i = 0; i < 40 && hAt(x, z) < 2.5; i++) { const a = slopeAz(x, z); x += Math.sin(a) * 0.12 + 0.03; z += Math.cos(a) * 0.12 - 0.03; } return [x, z]; };
+    const trails = PATHS.map(p => ribbon(p.map(pxW).map(ashore), 0.085));
+    add(trails.map(t => t.g), trail); roadLines.coast = trails[0].line;
+  }
+
+  // Byggesett: alle deler samles per materiale og slås sammen til én mesh per materiale per delområde
+  const kit = () => ({ parts: new Map() });
+  const clean = g => { const n = g.index ? g.toNonIndexed() : g; for (const k of Object.keys(n.attributes)) if (k !== 'position' && k !== 'normal') n.deleteAttribute(k); return n; };
+  const addPart = (K, mat, g) => (K.parts.get(mat) || K.parts.set(mat, []).get(mat)).push(clean(g));
+  const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(0, 0, 0, 'YXZ'), _p = new THREE.Vector3(), _s = new THREE.Vector3(1, 1, 1);
+  function put(K, mat, geo, x, y, z, rot = 0, tilt = 0) {
+    _e.set(tilt, rot, 0); _q.setFromEuler(_e); _m.compose(_p.set(x, y, z), _q, _s);
+    addPart(K, mat, geo.applyMatrix4(_m));
+  }
+  const box = (K, mat, w, h, d, x, y, z, rot = 0, tilt = 0) => put(K, mat, new THREE.BoxGeometry(w, h, d), x, y, z, rot, tilt);
+  function bake(K, group, shadow = true) {
+    for (const [mat, list] of K.parts) { const m = new THREE.Mesh(mergeGeometries(list), mat); m.castShadow = shadow; m.receiveShadow = true; group.add(m); }
+    K.parts.clear();
+  }
+  // lokal -> verden for et hus med midtpunkt (cx, cz) og rotasjon rot (lokal X = mønet, langs koten)
+  const loc = (cx, cz, rot, lx, lz) => [cx + lx * Math.cos(rot) + lz * Math.sin(rot), cz - lx * Math.sin(rot) + lz * Math.cos(rot)];
+  // laveste og høyeste bakkepunkt under hele fotavtrykket (7×7 prøver), så ingen hjørner kan sveve
+  function groundSpan(cx, cz, rot, L, D) {
+    let lo = Infinity, hi = -Infinity;
+    for (let i = -3; i <= 3; i++) for (let j = -3; j <= 3; j++) { const [x, z] = loc(cx, cz, rot, i * L / 6, j * D / 6), y = Math.max(groundY(x, z), WL); lo = Math.min(lo, y); hi = Math.max(hi, y); }
+    return [lo, hi];
+  }
+  const footprints = []; // [x, z, radius] – holder trærne unna bygg og tun
+  const onRoad = (x, z, rot, L, D) => { for (let i = -3; i <= 3; i++) for (let j = -2; j <= 2; j++) if (roadAt(...loc(x, z, rot, i * L / 6, j * D / 4))) return true; return false; };
+  // flytt en husgruppe ut av veibanen: nærmeste ledige plass på tvers av eller langs koten
+  function clearOfRoad(x, z, rot, L, D) {
+    if (!onRoad(x, z, rot, L, D)) return [x, z];
+    for (let d = 0.12; d < 1.6; d += 0.12) for (const [a, b] of [[0, d], [0, -d], [d, 0], [-d, 0], [d, d], [-d, -d], [d, -d], [-d, d]]) { const p = loc(x, z, rot, a, b); if (!onRoad(...p, rot, L, D)) return p; }
+    return [x, z];
+  }
+  // vindusfelter på én fasade: mørkt glass delt i felter, ca. 45 % på eget materiale som tennes om kvelden
+  function windows(K, P, rot, y, len, side, lit, alongZ = false) {
+    const n = Math.max(1, Math.round(len / (2.4 * m2))), w = len / n;
+    for (let i = 0; i < n; i++) {
+      const o = -len / 2 + w * (i + 0.5), [x, yy, z] = alongZ ? P(side, y, o) : P(o, y, side);
+      box(K, rng() < lit ? M.glassLit : M.glass, alongZ ? 0.1 * m2 : w - 0.2 * m2, 1.5 * m2, alongZ ? w - 0.2 * m2 : 0.1 * m2, x, yy, z, rot);
+    }
+  }
+  // Ett hus: grunnmur helt ned i skråningen, vegger, inntrukne vindusbånd (ramme over og under), tak med utstikk
+  function house(K, cx, cz, rot, o) {
+    const { L, D, H, roof = 'saltak', wall = M.timber, pitch = 32, floors = Math.max(1, Math.round(H / (3 * m2))), lit = 0.45, ov = 0.7 * m2, balcony = false, setback = false, base = M.plinth, cap = M.roof, glazed = true } = o;
+    const [lo, hi] = groundSpan(cx, cz, rot, L + 0.5 * m2, D + 0.5 * m2), y0 = hi + 0.5 * m2, bot = lo - 2.4 * m2, P = (lx, ly, lz) => { const [x, z] = loc(cx, cz, rot, lx, lz); return [x, ly, z]; };
+    footprints.push([cx, cz, Math.max(L, D) * 0.5 + 0.1]);
+    box(K, base, L + 0.35 * m2, y0 - bot, D + 0.35 * m2, cx, (y0 + bot) / 2, cz, rot);
+    const bodyH = setback ? H - 3 * m2 : H, bandF = setback ? floors - 1 : floors;
+    box(K, wall, L, bodyH, D, cx, y0 + bodyH / 2, cz, rot);
+    if (glazed) for (let f = 0; f < bandF; f++) {
+      const y = y0 + f * 3 * m2 + 1.5 * m2;
+      for (const sgn of [-1, 1]) {
+        windows(K, P, rot, y, L * 0.82, sgn * (D / 2 + 0.01 * m2), lit);
+        for (const dy of [-0.88, 0.88]) { const [x, yy, z] = P(0, y + dy * m2, sgn * (D / 2 + 0.14 * m2)); box(K, wall, L, 0.26 * m2, 0.28 * m2, x, yy, z, rot); } // dyp ramme: glasset ligger inntrukket
+        if (L > 7 * m2) windows(K, P, rot, y, D * 0.42, sgn * (L / 2 + 0.01 * m2), lit, true);
+      }
+    }
+    if (balcony) for (let f = 1; f <= bandF - 1; f++) { // utkragede, gjennomgående balkongbånd mot dalsiden
+      const y = y0 + f * 3 * m2 + 0.35 * m2, [x, , z] = P(0, 0, -(D / 2 + 0.9 * m2)); box(K, M.lime, L + 0.5 * m2, 0.28 * m2, 1.8 * m2, x, y, z, rot);
+      const [rx, , rz] = P(0, 0, -(D / 2 + 1.75 * m2)); box(K, M.rail, L + 0.5 * m2, 0.8 * m2, 0.08 * m2, rx, y + 0.54 * m2, rz, rot);
+    }
+    const top = y0 + bodyH;
+    const prism = pts => new THREE.ExtrudeGeometry(new THREE.Shape(pts.map(([a, b]) => new THREE.Vector2(a, b))), { depth: L, bevelEnabled: false }).translate(0, 0, -L / 2).rotateY(Math.PI / 2);
+    if (roof === 'saltak') {
+      const p = pitch * Math.PI / 180, hw = D / 2 + ov, rh = (D / 2) * Math.tan(p), t = 0.3 * m2, sl = hw / Math.cos(p);
+      for (const sgn of [-1, 1]) { const [x, y, z] = P(0, top + rh - (hw / 2) * Math.tan(p) + t / 2, sgn * hw / 2); box(K, cap, L + 2 * ov, t, sl, x, y, z, rot, sgn * p); }
+      put(K, wall, prism([[-D / 2, 0], [D / 2, 0], [0, rh]]), cx, top, cz, rot);
+    } else if (roof === 'pult') {
+      const q = 10 * Math.PI / 180, rise = D * Math.tan(q), t = 0.3 * m2;
+      put(K, wall, prism([[-D / 2, 0], [D / 2, 0], [D / 2, rise]]), cx, top, cz, rot);
+      const [x, y, z] = P(0, top + rise / 2 + t / 2, 0); box(K, cap, L + 2 * ov, t, (D + 2 * ov) / Math.cos(q), x, y, z, rot, -q);
+    } else {
+      const crown = (w, d, x, y, z) => { // stram gesims med nedfelt takflate
+        box(K, cap, w + 0.5 * m2, 0.22 * m2, d + 0.5 * m2, x, y + 0.11 * m2, z, rot);
+        box(K, base, w - 0.8 * m2, 0.16 * m2, d - 0.8 * m2, x, y + 0.28 * m2, z, rot);
+      };
+      crown(L, D, cx, top, cz);
+      if (setback) { // inntrukket toppetasje med egen gesims og takterrasse foran
+        const sL = L * 0.7, sD = D * 0.64, [x, , z] = P(-L * 0.08, 0, D * 0.14);
+        box(K, wall === M.lime ? M.timber : M.lime, sL, 2.9 * m2, sD, x, top + 1.65 * m2, z, rot);
+        const Q = (lx, ly, lz) => { const [a, b] = loc(x, z, rot, lx, lz); return [a, ly, b]; };
+        for (const sgn of [-1, 1]) windows(K, Q, rot, top + 1.65 * m2, sL * 0.86, sgn * (sD / 2 + 0.01 * m2), lit);
+        crown(sL + 0.6 * m2, sD + 0.6 * m2, x, top + 3.1 * m2, z);
+        const [rx, , rz] = P(0, 0, -(D / 2)); box(K, M.rail, L, 0.8 * m2, 0.08 * m2, rx, top + 0.62 * m2, rz, rot);
+      }
+    }
+    return [lo, hi];
+  }
+  // flat tunplate under en husgruppe, følger terrenget
+  function plate(K, mat, cx, cz, rot, L, D) {
+    const g = new THREE.PlaneGeometry(L, D, 14, 10).rotateX(-Math.PI / 2), p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) { const [x, z] = loc(cx, cz, rot, p.getX(i), p.getZ(i)); p.setXYZ(i, x, Math.max(groundY(x, z), WL) + 0.022, z); }
+    g.computeVertexNormals(); addPart(K, mat, g);
+    footprints.push([cx, cz, Math.min(L, D) * 0.55]);
+  }
+  // husrekke langs koten: n hus, sentrert i (x, z)
+  function rowAlong(K, x, z, rot, n, gap, make) { for (let i = 0; i < n; i++) { const o = (i - (n - 1) / 2) * gap, [px, pz] = loc(x, z, rot, o, 0); make(px, pz, i); } }
+  const lamps = [], parkTrees = [];
+
+  // ---------- Delfeltene i områdeplanen ----------
+  // Plassering fra plankart 17018 (UTM32). Volumene er illustrasjoner av mulig bebyggelse, ikke prosjektert arkitektur.
+  const zones = {};
+  function zone(id, sites, build) {
+    const g = new THREE.Group(); g.userData.zone = id; world.add(g); const K = kit();
+    sites.forEach(([e, n, kind]) => { const [x, z] = toW(e, n); build(K, x, z, kind, slopeAz(x, z)); });
+    bake(K, g, id !== 'BT');
+    const bx = new THREE.Box3().setFromObject(g), ctr = bx.getCenter(new THREE.Vector3()), size = bx.getSize(new THREE.Vector3());
+    zones[id] = { g, ctr, r: Math.max(size.x, size.z) * 0.6 + 0.4, top: new THREE.Vector3(ctr.x, bx.max.y + 0.6, ctr.z), mats: [] };
+  }
+  const walls = [M.timber, M.lime, M.timber];
+  // et hus som flyttes unna veien om nødvendig
+  const placed = (K, x, z, rot, o) => house(K, ...clearOfRoad(x, z, rot, o.L, o.D), rot, o);
+  // Trinn 1 – B1 (B03–B05): to forskjøvne rekker småhus med saltak langs koten, tun mellom rekkene
+  zone('B1', [[292380, 6714335, 4], [292382, 6714249, 3], [292420, 6714216, 3]], (K, x, z, n, s) => {
+    const up = 13 * m2;
+    plate(K, M.paving, ...clearOfRoad(...loc(x, z, s, 3.5 * m2, -up / 2), s, n * 15 * m2, 6 * m2), s, n * 15 * m2, 6 * m2);
+    for (const [row, off] of [[0, 0], [1, -up]]) rowAlong(K, ...loc(x, z, s, row * 7 * m2, off), s, n, 15.5 * m2, (px, pz, i) => placed(K, px, pz, s, { L: 11.5 * m2, D: 8.5 * m2, H: 5.8 * m2, wall: walls[(i + row) % 3], pitch: 33 }));
+    lamps.push(loc(x, z, s, 0, -up / 2));
+  });
+  // Trinn 2 – gårds- og friluftsbarnehage: lave trebygg med pulttak rundt et overbygd tun
+  zone('BH', [[292320, 6714342]], (K, x0, z0, _, s) => {
+    const [x, z] = clearOfRoad(x0, z0, s, 38 * m2, 30 * m2);
+    plate(K, M.paving, x, z, s, 30 * m2, 22 * m2);
+    [[0, -15, 0, 24], [0, 15, Math.PI, 24], [-17, 0, Math.PI / 2, 18], [17, 0, -Math.PI / 2, 14]].forEach(([lx, lz, r, L]) => { const [px, pz] = loc(x, z, s, lx * m2, lz * m2); house(K, px, pz, s + r, { L: L * m2, D: 9 * m2, H: 3.8 * m2, roof: 'pult', wall: M.timber, lit: 0.5 }); });
+    const [, hy] = groundSpan(x, z, s, 14 * m2, 7 * m2), top = hy + 3.6 * m2; // overbygd tun på slanke stolper
+    box(K, M.roof, 15 * m2, 0.3 * m2, 8 * m2, x, top, z, s);
+    for (const [a, b] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) { const [px, pz] = loc(x, z, s, a * 6.8 * m2, b * 3.5 * m2), gy = groundY(px, pz) - 0.05; box(K, M.deck, 0.35 * m2, top - gy, 0.35 * m2, px, (top + gy) / 2, pz, s); }
+    placed(K, ...loc(x, z, s, 32 * m2, 6 * m2), s, { L: 12 * m2, D: 8 * m2, H: 3.6 * m2, wall: M.timber, pitch: 38, lit: 0.2 }); // låve til gårdsdriften
+    lamps.push([x, z]);
+  });
+  // Trinn 3 – B4: stramme funkisvolumer med gesims og småhus rundt torvhuset i tørrlødd stein
+  zone('B4', [[292207, 6714457, 'f'], [292250, 6714552, 's'], [292308, 6714555, 's'], [292262, 6714438, 'f'], [292291, 6714466, 's'], [292293, 6714536, 'f']], (K, x, z, k, s) => {
+    plate(K, M.paving, ...clearOfRoad(...loc(x, z, s, 0, -9 * m2), s, 32 * m2, 6 * m2), s, 32 * m2, 6 * m2);
+    if (k === 'f') rowAlong(K, x, z, s, 2, 17 * m2, (px, pz, i) => placed(K, px, pz, s, { L: 13 * m2, D: 10 * m2, H: 6.2 * m2, roof: 'flat', wall: i ? M.lime : M.timber }));
+    else rowAlong(K, x, z, s, 3, 14 * m2, (px, pz, i) => placed(K, px, pz, s, { L: 10.5 * m2, D: 8 * m2, H: 5.8 * m2, wall: walls[i % 3], pitch: 30 }));
+  });
+  { // Torvhuset: murt i tørrlødd stein
+    const [x, z] = toW(292242, 6714464), s = slopeAz(x, z), K = kit();
+    const p = clearOfRoad(x, z, s, 9 * m2, 6 * m2); house(K, ...p, s, { L: 9 * m2, D: 6 * m2, H: 2.6 * m2, wall: M.stone, pitch: 35, lit: 0 }); bake(K, zones.B4.g); zones.B4.torv = p;
+  }
+  // Trinn 4 – B3: rekkehus nederst, avtrappede leilighetsbygg øverst rundt et bilfritt, grønt parktun
+  zone('B3', [[292042, 6714302, 'rk'], [292028, 6714354, 'rk'], [292097, 6714456, 'bb3'], [292046, 6714392, 'bb2'], [292101, 6714354, 'bb2'], [292080, 6714400, 'park']], (K, x, z, k, s) => {
+    if (k === 'rk') for (const off of [-9, 9]) { // rekkehus: seks seksjoner, annenhver kledning og lett forskjøvet liv
+      const [rx, rz] = clearOfRoad(...loc(x, z, s, 0, off * m2), s, 40 * m2, 10 * m2), units = 6, uL = 6.4 * m2;
+      for (let u = 0; u < units; u++) { const [px, pz] = loc(rx, rz, s, (u - (units - 1) / 2) * uL, (u % 2) * 0.9 * m2); house(K, px, pz, s, { L: uL - 0.35 * m2, D: 9 * m2, H: 5.8 * m2, wall: (u + (off > 0)) % 2 ? M.lime : M.timber, pitch: 30, ov: 0.3 * m2 }); }
+    } else if (k === 'park') {
+      plate(K, M.paving, x, z, s, 36 * m2, 28 * m2); plate(K, M.lawn, x, z, s, 31 * m2, 23 * m2);
+      for (let i = 0; i < 12; i++) { const a = i / 12 * 6.2832; lamps.push(loc(x, z, s, Math.cos(a) * 16.5 * m2, Math.sin(a) * 12.5 * m2)); }
+      for (let i = 0; i < 9; i++) parkTrees.push(loc(x, z, s, (rng() - 0.5) * 24 * m2, (rng() - 0.5) * 17 * m2));
+    } else { const n = k === 'bb3' ? 3 : 2; rowAlong(K, x, z, s, n, 29 * m2, (px, pz, i) => placed(K, px, pz, s, { L: 21 * m2, D: 13 * m2, H: (12 + ((i + n) % 3) * 3) * m2, roof: 'flat', setback: true, balcony: true, wall: i % 2 ? M.lime : M.timber })); }
+  });
+  // Trinn 5 – B2 «Havråtunet»: små klyngetun i U-form rundt grøntdraget, med gangbroer
+  zone('B2', [[292203, 6714270], [292136, 6714221], [292127, 6714283], [292222, 6714360], [292165, 6714367], [292228, 6714405], [292181, 6714311]], (K, x0, z0, _, s) => {
+    const [x, z] = clearOfRoad(x0, z0, s, 28 * m2, 24 * m2);
+    plate(K, M.paving, x, z, s, 14 * m2, 13 * m2);
+    [[0, 8, 0, 15], [-11, -1, Math.PI / 2, 9.5], [11, -1, -Math.PI / 2, 9.5]].forEach(([lx, lz, r, L], i) => { const [px, pz] = loc(x, z, s, lx * m2, lz * m2); house(K, px, pz, s + r, { L: L * m2, D: 8 * m2, H: 5.6 * m2, wall: [M.timber, M.timber, M.lime][i], pitch: 36 }); });
+    lamps.push([x, z]);
+  });
+  { // lyse gangbroer over grøntdraget
+    const [x0, z0] = toW(292150, 6714330), [x1, z1] = toW(292200, 6714330), K = kit(), len = Math.hypot(x1 - x0, z1 - z0) * 0.5, rot = Math.atan2(z0 - z1, x1 - x0);
+    for (let i = 0; i < 2; i++) {
+      const xx = lerp(x0, x1, 0.25 + i * 0.5), zz = lerp(z0, z1, 0.25 + i * 0.5) + (i - 0.5) * 0.6, [, hi] = groundSpan(xx, zz, rot, len, 0.1), y = hi + 0.07;
+      box(K, M.lime, len, 0.03, 0.09, xx, y, zz, rot);
+      for (const sd of [-1, 1]) { const [rx, rz] = loc(xx, zz, rot, 0, sd * 0.045); box(K, M.rail, len, 0.035, 0.008, rx, y + 0.032, rz, rot); }
+      for (let k = -2; k <= 2; k++) { const [px, pz] = loc(xx, zz, rot, k * len * 0.24, 0), gy = groundY(px, pz) - 0.06; box(K, M.plinth, 0.022, y - gy, 0.022, px, (y + gy) / 2, pz, rot); }
+    }
+    bake(K, zones.B2.g);
+  }
+  // Videre etapper: B/T i nord og vestlige felt mot Dalstø – halvtransparente kapasitetsvolumer
+  zone('BT', [[292162, 6714614, 'bt'], [291855, 6714432], [291931, 6714563], [292099, 6714715], [291999, 6714763]], (K, x, z, k, s) => {
+    const n = k === 'bt' ? 4 : 3;
+    for (let i = 0; i < n; i++) { const [px, pz] = loc(x, z, s, (i - (n - 1) / 2) * 1.0, 0), [lo] = groundSpan(px, pz, s, 20 * m2, 14 * m2); box(K, M.future, 20 * m2, 11 * m2, 14 * m2, px, lo + 5.5 * m2, pz, s); footprints.push([px, pz, 0.55]); }
+  });
+  zones.BT.g.children.forEach(m => { const e = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry, 30), edgeMat); e.computeLineDistances(); m.add(e); });
+  // Hvert delområde får egne materialkopier, så trinnvelgeren kan tone ned ett område om gangen. Bare tente vindusfelter og lykter lyser om kvelden.
+  const glowMats = [M.glassLit, M.lamp];
+  Object.values(zones).forEach(z => {
+    const map = new Map();
+    z.g.traverse(o => {
+      if (!o.isMesh) return;
+      if (!map.has(o.material)) { const c = o.material.clone(); map.set(o.material, c); if (o.material === M.glassLit) glowMats.push(c); }
+      o.material = map.get(o.material);
+    });
+    z.mats = [...map.values()]; z.k = 1;
+  });
+
+  // BMX-anlegget (f_AI, ca. 5 000 m²): grusbane med hopp og doseringer
+  {
+    const [cx, cz] = toW(291987, 6714436), pts = [];
+    for (let i = 0; i <= 64; i++) { const a = i / 64 * Math.PI * 2, r = 1 + 0.25 * Math.sin(a * 3); pts.push(new THREE.Vector3(cx + Math.cos(a) * r * 1.1, 0, cz + Math.sin(a) * r * 0.75)); }
+    const curve = new THREE.CatmullRomCurve3(pts, true), p = [], idx = [], NS = 240;
+    for (let i = 0; i <= NS; i++) {
+      const u = (i % NS) / NS, q = curve.getPointAt(u), t = curve.getTangentAt(u), w = 0.09, nx = -t.z * w, nz = t.x * w, bump = Math.max(0, Math.sin(u * Math.PI * 18)) ** 3 * 0.05, bank = Math.sin(u * Math.PI * 6) * 0.02;
+      p.push(q.x + nx, yAt(q.x + nx, q.z + nz) + 0.03 + bump + bank, q.z + nz, q.x - nx, yAt(q.x - nx, q.z - nz) + 0.03 + bump - bank, q.z - nz);
+      stamp(q.x, q.z, 0.15);
+      if (i < NS) { const k = i * 2; idx.push(k, k + 2, k + 1, k + 1, k + 2, k + 3); }
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setIndex(idx); g.computeVertexNormals();
+    const bmx = new THREE.Mesh(g, M.path); bmx.receiveShadow = bmx.castShadow = true; world.add(bmx);
+  }
+
+  const pk = toW(meta.peak.e, meta.peak.n);
+  // Punkter langs strandlinjen (plassering av naust)
+  const coast = [];
+  for (let y = 2; y < N - 2; y += 6) for (let x = 2; x < N - 2; x += 6) {
+    const i = y * N + x; if (heights[i] < 1.2 || heights[i] > 3) continue;
+    if (Math.min(heights[i - 4], heights[i + 4], heights[i - 4 * N], heights[i + 4 * N]) > 0.3) continue;
+    coast.push([(x + 0.5) / N * S - S / 2, (y + 0.5) / N * S - S / 2]);
+  }
+
+  // ---------- Kontekst: lave, nedtonede nabovolumer i Mjåtveitmarka, naust og brygge i Mjåtveitstø ----------
+  {
+    const K = kit(), g = new THREE.Group(); world.add(g);
+    const slate = { wall: M.context, base: M.context, cap: M.context, glazed: false };
+    // øst for FV564, i rader som følger veien
+    const fv = roadLines[0].line;
+    for (let i = 20; i < fv.length - 6; i += 9) for (const off of [0.85, 1.75, 2.65]) {
+      const a = fv[i - 3], b = fv[i + 3], rot = Math.atan2(a.z - b.z, b.x - a.x);
+      let nx = b.z - a.z, nz = a.x - b.x; const l = Math.hypot(nx, nz) * Math.sign(nx || 1); nx /= l; nz /= l;
+      const x = fv[i].x + nx * off + (rng() - 0.5) * 0.12, z = fv[i].z + nz * off + (rng() - 0.5) * 0.12, L = (9 + rng() * 5) * m2;
+      if (rng() < 0.28 || Math.abs(x) > S / 2 - 0.5 || Math.abs(z) > S / 2 - 0.5 || hAt(x, z) < 3 || onRoad(x, z, rot, L, 8 * m2) || footprints.some(([fx, fz, r]) => Math.hypot(fx - x, fz - z) < r + 0.2)) continue;
+      house(K, x, z, rot, { ...slate, L, D: 7.5 * m2, H: 3.4 * m2, pitch: 28 });
+    }
+    // 3 naust og en liten brygge ved strandlinjen nærmest Mjåtveitstø
+    const [tx, tz] = toW(292200, 6713995), cp = coast.length ? coast.reduce((b, p) => ((p[0] - tx) ** 2 + (p[1] - tz) ** 2 < (b[0] - tx) ** 2 + (b[1] - tz) ** 2 ? p : b)) : null;
+    if (cp) {
+      const up = slopeAz(cp[0], cp[1]), dx = -Math.sin(up), dz = -Math.cos(up); // mot sjøen
+      for (let i = -1; i <= 1; i++) { const nx = cp[0] - dz * i * 0.42 - dx * 0.12, nz = cp[1] + dx * i * 0.42 - dz * 0.12; house(K, nx, nz, up + Math.PI / 2, { ...slate, L: 8 * m2, D: 6 * m2, H: 2.8 * m2, pitch: 40 }); }
+      const len = 28 * m2, bx = cp[0] + dx * (0.2 + len / 2), bz = cp[1] + dz * (0.2 + len / 2), rot = Math.atan2(dx, dz) - Math.PI / 2;
+      box(K, M.deck, len, 0.35 * m2, 2.6 * m2, bx, WL + 0.6 * m2, bz, rot);
+      for (let k = 0; k < 6; k++) { const t = (k / 5 - 0.5) * len; for (const sd of [-1, 1]) { const [px, pz] = loc(bx, bz, rot, t, sd * 1.1 * m2); box(K, M.plinth, 0.25 * m2, 3 * m2, 0.25 * m2, px, WL - 0.8 * m2, pz); } }
+      lamps.push([bx, bz]);
+    }
+    bake(K, g);
+  }
+
+  // Pullerter og gatelys: jevnt langs hovedveien og internveiene (ikke FV564), i tunene og i parktunet i B3
+  {
+    const spots = lamps.map(([x, z]) => [x, Math.max(groundY(x, z), WL), z]);
+    roadLines.slice(1).forEach(({ w, line }) => { for (let i = 6; i < line.length - 2; i += 11) { const a = line[i - 1], b = line[i + 1], l = Math.hypot(b.x - a.x, b.z - a.z) || 1; spots.push([line[i].x - (b.z - a.z) / l * (w / 2 + 0.03), line[i].y, line[i].z + (b.x - a.x) / l * (w / 2 + 0.03)]); } });
+    const geo = mergeGeometries([clean(new THREE.CylinderGeometry(0.005, 0.007, 0.1, 6).translate(0, 0.03, 0)), clean(new THREE.SphereGeometry(0.016, 8, 6).translate(0, 0.09, 0))]);
+    const lampMesh = new THREE.InstancedMesh(geo, M.lamp, spots.length), o = new THREE.Object3D();
+    spots.forEach((p, i) => { o.position.set(...p); o.updateMatrix(); lampMesh.setMatrixAt(i, o.matrix); });
+    world.add(lampMesh);
+  }
+
+  // ---------- Arkitektmodell-trær: slank mørk stamme og en myk krone av sammenslåtte kuler ----------
+  {
+    const vc = (g, hex) => { const n = clean(g), col = new THREE.Color(hex), a = new Float32Array(n.attributes.position.count * 3); for (let i = 0; i < a.length; i += 3) a.set([col.r, col.g, col.b], i); n.setAttribute('color', new THREE.BufferAttribute(a, 3)); return n; };
+    // indeksert: kulene deler hjørnepunkter, ~5× færre verteksberegninger per tre (trærne er den tyngste delen av bildet)
+    const tree = (hex, balls) => mergeVertices(mergeGeometries([vc(new THREE.CylinderGeometry(0.007, 0.012, 0.2, 5).translate(0, 0.1, 0), 0x3a332b), ...balls.map(([r, x, y, z]) => vc(new THREE.IcosahedronGeometry(r, 2).translate(x, y, z), hex))]));
+    const kinds = [
+      tree(0x4e624b, [[0.1, 0, 0.25, 0], [0.075, 0.05, 0.31, 0.02], [0.07, -0.05, 0.3, -0.03], [0.062, 0, 0.37, 0]]),
+      tree(0x62735b, [[0.095, -0.015, 0.24, 0], [0.08, 0.05, 0.27, -0.03], [0.072, 0, 0.33, 0.025]]),
+      tree(0x425441, [[0.082, 0, 0.23, 0], [0.066, 0.012, 0.32, 0], [0.047, 0, 0.4, 0.008]]) // høyere, smalere furu
+    ];
+    const treeMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96 });
+    const lists = [[], [], []];
+    const free = (x, z) => Math.abs(x) < S / 2 - 0.25 && Math.abs(z) < S / 2 - 0.25 && hAt(x, z) > 2.5 && !roadAt(x, z) && !roadAt(x + 0.1, z) && !roadAt(x - 0.1, z) && !roadAt(x, z + 0.1) && !roadAt(x, z - 0.1) && footprints.every(([fx, fz, r]) => (fx - x) ** 2 + (fz - z) ** 2 > (r + 0.14) ** 2);
+    const taken = new Set(), add = (x, z, k) => { const key = Math.round(x / 0.13) + ':' + Math.round(z / 0.13); if (taken.has(key) || !free(x, z)) return false; taken.add(key); lists[k].push([x, z]); return true; };
+    // naturlige skogholt: holt-sentre i skogbeltene, trær tettest mot midten, samme treslag dominerer i hvert holt
+    for (let t = 0, total = 0; t < 4000 && total < 1700; t++) {
+      const cx = (rng() - 0.5) * S, cz = (rng() - 0.5) * S; if (forestAt(cx, cz) < 0.45 || !free(cx, cz)) continue;
+      const main = rng() * 3 | 0, R = 0.25 + rng() * 0.6;
+      for (let i = 0, n = 6 + R * 28; i < n; i++) { const a = rng() * 6.2832, r = rng() * R, x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r; if (forestAt(x, z) > 0.2 && add(x, z, rng() < 0.75 ? main : rng() * 3 | 0)) total++; }
+    }
+    // små grupper i kanten av tunene
+    for (const q of Object.values(zones)) for (let i = 0; i < 9; i++) { const a = rng() * 6.28, r = q.r * (0.5 + rng() * 0.5), cx = q.ctr.x + Math.cos(a) * r, cz = q.ctr.z + Math.sin(a) * r; for (let k = 0; k < 3; k++) add(cx + (rng() - 0.5) * 0.4, cz + (rng() - 0.5) * 0.4, 1); }
+    parkTrees.forEach(([x, z]) => lists[1].push([x, z]));
+    const o = new THREE.Object3D(), tc = new THREE.Color();
+    lists.forEach((list, k) => {
+      const im = new THREE.InstancedMesh(kinds[k], treeMat, list.length);
+      list.forEach(([x, z], i) => { const s = 0.62 + rng() * 0.45; o.position.set(x, groundY(x, z) - 0.025, z); o.rotation.set(0, rng() * 6.28, 0); o.scale.set(s, s * (0.9 + rng() * 0.25), s); o.updateMatrix(); im.setMatrixAt(i, o.matrix); const v = 0.9 + rng() * 0.2; im.setColorAt(i, tc.setRGB(v, v, v)); });
+      im.castShadow = im.receiveShadow = true; world.add(im);
+    });
+  }
+
+
+  // Markør rundt valgt delområde
+  const selRing = new THREE.Mesh(new THREE.RingGeometry(0.97, 1.0, 96).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xe8c24a, transparent: true, opacity: 0.95, depthWrite: false, side: THREE.DoubleSide, fog: false }));
+  selRing.visible = false; selRing.renderOrder = 4; world.add(selRing);
+
+  // Stedsetiketter (kapittel 02 og lagene). Plassering fra plankart og terrengdata.
+  const coastP = (p => [p.x, p.z])(roadLines.coast[Math.floor(roadLines.coast.length * 0.45)]);
+  const poiPts = {
+    topp: new THREE.Vector3(pk[0], yAt(...pk) + 0.5, pk[1]), kyststi: new THREE.Vector3(coastP[0], yAt(...coastP) + 0.3, coastP[1]),
+    bmx: new THREE.Vector3(...((p => [p[0], yAt(...p) + 0.4, p[1]])(toW(291987, 6714436)))), torvhuset: new THREE.Vector3(zones.B4.torv[0], yAt(...zones.B4.torv) + 0.5, zones.B4.torv[1]),
+    steingard: new THREE.Vector3(...((p => [p[0], yAt(...p) + 0.3, p[1]])(toW(291978, 6714222)))), barnehage: zones.BH.top.clone()
+  };
+
+  // Måker over fjorden
+  const birds = [];
+  {
+    const wgeo = new THREE.BufferGeometry(); wgeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, -0.1, 0, 0, 0.12, 0.42, 0.06, 0.02, 0.42, 0.06, 0.02, 0, 0, 0.12, 0.4, 0.06, 0.1, 0.42, 0.06, 0.02, 0.4, 0.06, 0.1, 0.85, 0, 0.14], 3));
+    const bm = new THREE.MeshBasicMaterial({ color: 0xc9ccc6, side: THREE.DoubleSide, fog: false });
+    [[-12, 14, 9, 7, 0.12, 0], [-4, 16, 11, 6, -0.1, 2], [-14, 6, 13, 8, 0.09, 4]].forEach(([x, z, y, r, sp, ph]) => {
+      const g = new THREE.Group(), l = new THREE.Mesh(wgeo, bm), rr = new THREE.Mesh(wgeo, bm); l.scale.x = -1; g.add(l, rr); g.scale.setScalar(0.6); world.add(g); birds.push({ g, l, r: rr, x, z, y, rad: r, sp, ph });
+    });
+  }
+
+  // ---------- Stjerner, utsikt-kulisse ----------
+  const starGeo = new THREE.BufferGeometry(), sp = [];
+  for (let i = 0; i < 900; i++) sp.push((Math.random() - 0.5) * 170, (Math.random() - 0.5) * 170, -150);
+  starGeo.setAttribute('position', new THREE.Float32BufferAttribute(sp, 3));
+  const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xe9ece7, size: 1.7, sizeAttenuation: false, transparent: true, opacity: 0, depthWrite: false, fog: false }));
+  stars.frustumCulled = false; camera.add(stars); scene.add(camera);
+  const vistaU = { top: { value: new THREE.Color() }, hor: { value: new THREE.Color() }, sea: waterU.uDeep, uA: { value: 0 } }; // samme farge-objekt som fjorden i modellen
+  const vista = new THREE.Group(); vista.visible = false; scene.add(vista);
+  const ridges = [];
+  {
+    const vs = 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }';
+    const sky = new THREE.Mesh(new THREE.SphereGeometry(150, 40, 24), new THREE.ShaderMaterial({ side: THREE.BackSide, transparent: true, depthWrite: false, uniforms: vistaU, vertexShader: vs,
+      fragmentShader: 'varying vec3 vP; uniform vec3 top, hor; uniform float uA; void main(){ float y = normalize(vP).y; gl_FragColor = vec4(mix(hor, top, pow(clamp(y * 1.5, 0.0, 1.0), 0.6)), uA); }' }));
+    sky.renderOrder = -10; vista.add(sky);
+    const sea = new THREE.Mesh(new THREE.CircleGeometry(149, 64).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({ transparent: true, uniforms: vistaU, vertexShader: vs,
+      fragmentShader: 'varying vec3 vP; uniform vec3 sea, hor; uniform float uA; void main(){ float r = length(vP.xz); gl_FragColor = vec4(mix(sea, hor, smoothstep(24.0, 145.0, r) * 0.75), uA); }' }));
+    sea.position.y = WL; sea.renderOrder = -8; vista.add(sea);
+    const fb = (x, y) => (Math.sin(x * 1.7 + y * 0.9) + Math.sin(x * 0.6 - y * 1.3) + 2) / 4;
+    [[120, 15, 0.28, 3], [98, 9.5, 0.5, 7], [78, 5, 0.72, 11]].forEach(([R0, hMax, k, f], li) => {
+      const n = 160, pos = [], idx = [];
+      for (let i = 0; i <= n; i++) { const a = i / n * Math.PI * 2, h = hMax * (0.25 + 0.75 * fb(Math.cos(a) * f + li * 9, Math.sin(a) * f)); pos.push(Math.cos(a) * R0, h, Math.sin(a) * R0, Math.cos(a) * R0, -0.5, Math.sin(a) * R0); if (i < n) { const b = i * 2; idx.push(b, b + 1, b + 2, b + 1, b + 3, b + 2); } }
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx);
+      const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, transparent: true, fog: false })); m.renderOrder = -9 + li * 0.1; vista.add(m); ridges.push([m, k]);
+    });
+  }
+  // «Fjordutsikt»: fra toppen av Furefjellet mot Herdlefjorden i sørvest
+  const EYE = { p: new THREE.Vector3(pk[0], yAt(...pk) + 1.1, pk[1]), az: 152, el: 4 };
+  const VIEW_D = 6, VIEW_FOV = 56;
+
+  // ---------- Kamera og lag ----------
+  const narrow = () => window.innerWidth < 860;
+  const pcam = new THREE.PerspectiveCamera(VIEW_FOV, 1, 0.05, 400); scene.add(pcam);
+  const stars2 = new THREE.Points(starGeo, stars.material); stars2.frustumCulled = false; stars2.position.z = 10; pcam.add(stars2);
+  let activeCam = camera, vb = 0; const dirV = new THREE.Vector3(), eyeV = new THREE.Vector3();
+  const D = 34.64, rad = Math.PI / 180;
+  let explore = false, exZoom = 1, detailId = null, layer = 'oversikt', chapterLayer = 'oversikt', prMin = false, previewId = null, phase = 'alle';
+  const PHASE = { B1: 1, BH: 2, B4: 3, B3: 4, B2: 5, BT: 6 }; // utbyggingsrekkefølge
+  const phaseOn = () => explore && !detailId && layer === 'delomrader' && phase !== 'alle';
+  const prEl = document.getElementById('prospect');
+  const panelShift = () => prEl ? ((prEl.offsetLeft + prEl.offsetWidth) / 2) / Math.max(window.innerWidth, 1) : 0.2;
+  const freeMode = () => explore || !!detailId;
+  const activeLayer = () => (freeMode() ? layer : chapterLayer);
+  function viewFor() {
+    const n = narrow(), off = { sx: detailId && !n ? panelShift() : 0, sy: n && detailId ? (prMin ? 0.02 : 0.22) : 0 };
+    if (activeLayer() === 'utsikt' && freeMode()) {
+      const a = EYE.az * rad, l = EYE.el * rad;
+      return { az: EYE.az, el: EYE.el, view: true, tgt: new THREE.Vector3(EYE.p.x - Math.sin(a) * Math.cos(l) * VIEW_D, EYE.p.y - Math.sin(l) * VIEW_D, EYE.p.z - Math.cos(a) * Math.cos(l) * VIEW_D), zoom: camera.top / (VIEW_D * Math.tan(VIEW_FOV * rad / 2)), ...off };
+    }
+    if (detailId && zones[detailId]) { const z = zones[detailId]; return { az: 32, el: 38, tgt: z.ctr.clone(), zoom: clamp(9 / z.r, 0.9, 2.4) * exZoom * (n ? 0.7 : 1), ...off }; }
+    if (phaseOn() && phase !== 'BT') { const z = zones[phase]; return { az: 32, el: 40, tgt: z.ctr.clone(), zoom: clamp(7 / z.r, 0.8, 1.8) * exZoom * (n ? 0.6 : 1), sx: 0, sy: 0 }; }
+    if (explore) return { az: 32, el: 40, tgt: new THREE.Vector3(1, 2, 0), zoom: (n ? 0.5 : 0.62) * exZoom, sx: 0, sy: 0 };
+    return pathView(camState.t);
+  }
+  // Kamerabane gjennom kapitlene (CatmullRom): az, el, zoom, mål x/y/z, forskyvning x/y
+  let path = null;
+  function buildCamPath() {
+    const n = narrow(), c3 = zones.B3.ctr, c1 = zones.B1.ctr, K = [
+      [32, 36, 0.5, 1, 1.5, 0, 0.12, -0.02],                 // 0   Oversikt
+      [150, 22, 0.75, pk[0], 3, pk[1] + 4, 0.18, 0],         // 0.5 over Furefjellet mot fjorden
+      [200, 30, 0.85, -2, 1, 6, 0.21, 0],                    // 1   Kvaliteter og natur (sør/vest, kyst og grøntdrag)
+      [70, 30, 1.1, c1.x, 2.5, c1.z, 0.21, 0],               // 1.5 inn fra Mjåtveitmarka
+      [30, 42, 1.05, c3.x + 2, 2.5, c3.z + 1, 0.21, 0],      // 2   Delområder
+      [10, 70, 0.75, 2, 1, 0, -0.12, 0],                     // 2.5 planoversikt ovenfra (bildestripen), glir mot venstre
+      [60, 34, 0.62, 1, 1, 0, -0.26, 0]                   // 3   Utvikling og kontakt
+    ].map((k, i) => n ? [k[0], k[1], k[2] * (i ? 0.62 : 1), k[3], k[4], k[5], 0, i ? 0.2 : 0.04] : k);
+    const curve = (a, b, c) => new THREE.CatmullRomCurve3(K.map(k => new THREE.Vector3(k[a], k[b], k[c])), false, 'catmullrom', 0.5);
+    path = { a: curve(0, 1, 2), t: curve(3, 4, 5), s: curve(6, 7, 7) };
+  }
+  const pa = new THREE.Vector3(), pt = new THREE.Vector3(), ps = new THREE.Vector3(), pathGoal = { tgt: pt };
+  function pathView(t) {
+    if (!path) buildCamPath();
+    const u = clamp(t / 3, 0, 1); path.a.getPoint(u, pa); path.t.getPoint(u, pt); path.s.getPoint(u, ps);
+    return Object.assign(pathGoal, { az: pa.x, el: pa.y, zoom: pa.z, sx: ps.x, sy: ps.y, view: false });
+  }
+  let chapter = 'oversikt', goal = viewFor(), onPath = 0;
+  const cur = { az: 90, el: 50, tgt: goal.tgt.clone(), zoom: goal.zoom * 0.45, sx: goal.sx, sy: goal.sy };
+  const refresh = () => { goal = viewFor(); };
+  const drag = { az: 0, el: 0, tAz: 0, tEl: 0, last: 0 };
+  let hasGLB = false, hold = true, speed = 1.1, hoverId = null;
+  const CH_LAYER = { oversikt: 'oversikt', kvaliteter: 'gront', delomrader: 'delomrader', galleri: 'delomrader', utvikling: 'oversikt' };
+  window.addEventListener('chapter', e => { chapter = e.detail; chapterLayer = CH_LAYER[chapter] || 'oversikt'; drag.tAz = drag.tEl = 0; });
+  window.addEventListener('intro-start', () => { hold = false; setTimeout(() => { speed = 3.4; onPath = 0; }, 3000); });
+  window.addEventListener('explore', e => { explore = e.detail; exZoom = 1; hoverId = null; if (!explore) drag.tAz = drag.tEl = 0; refresh(); });
+  window.addEventListener('detail', e => { detailId = e.detail; exZoom = 1; hoverId = null; drag.tAz = drag.tEl = 0; refresh(); });
+  window.addEventListener('phase', e => { phase = e.detail; exZoom = 1; refresh(); });
+  window.addEventListener('layer', e => { if (e.detail === 'utsikt' || layer === 'utsikt') drag.tAz = 0; layer = e.detail; drag.tEl = 0; refresh(); });
+  window.addEventListener('preview', e => { previewId = e.detail; });
+  window.addEventListener('prospect-min', e => { prMin = !!e.detail; refresh(); });
+
+  // ---------- Dra, zoom og klikk ----------
+  const root = document.documentElement;
+  const IGNORE = 'a,button,input,textarea,select,label,.list,.panel,.pin,.tabs,.mood,.cta,.brand,.explore-btn,.facts,.stats,.prospect,.layersel,.sunbar,.compare,.compare-btn,.sound';
+  const OPEN = '.chapter,.hero,main,.col';
+  const pointers = new Map(); let pinch = 0, ptr = null;
+  const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  function zoneAt(x, y) {
+    ndc.set((x / window.innerWidth) * 2 - 1, -(y / window.innerHeight) * 2 + 1); raycaster.setFromCamera(ndc, activeCam);
+    const hit = raycaster.intersectObjects(Object.values(zones).map(z => z.g), true)[0]; if (!hit) return null;
+    let n = hit.object; while (n && !n.userData.zone) n = n.parent; return n ? n.userData.zone : null;
+  }
+  let hoverPending = null;
+  function hoverTest() { const m = hoverPending; hoverPending = null; if (!m || !freeMode() || ptr) return; hoverId = m.target.closest && m.target.closest(IGNORE) ? null : zoneAt(m.x, m.y); root.classList.toggle('hoverhouse', !!hoverId); }
+  window.addEventListener('pointerdown', e => {
+    pointers.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinch = Math.hypot(a[0] - b[0], a[1] - b[1]); }
+    if (e.button > 0 || e.target.closest(IGNORE)) return;
+    ptr = { x: e.clientX, y: e.clientY, moved: 0, touch: e.pointerType === 'touch' };
+  });
+  window.addEventListener('pointermove', e => {
+    if (pointers.has(e.pointerId)) pointers.set(e.pointerId, [e.clientX, e.clientY]);
+    if (freeMode() && pointers.size === 2) { const [a, b] = [...pointers.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (pinch) { exZoom = clamp(exZoom * d / pinch, 0.45, 4); refresh(); } pinch = d; return; }
+    if (!coarse) {
+      const t = e.target, open = t === document.body || t === root || (!!t.closest && !t.closest(IGNORE) && (freeMode() || t.matches(OPEN)));
+      root.classList.toggle('grab', open && !(ptr && ptr.moved > 4));
+      if (freeMode() && !ptr) { const first = !hoverPending; hoverPending = { x: e.clientX, y: e.clientY, target: t }; if (first) requestAnimationFrame(hoverTest); }
+    }
+    if (!ptr) return;
+    const dx = e.clientX - ptr.x, dy = e.clientY - ptr.y; ptr.x = e.clientX; ptr.y = e.clientY; ptr.moved += Math.abs(dx) + Math.abs(dy);
+    if (ptr.moved < 5) return;
+    drag.tAz -= dx * 0.28;
+    if (!ptr.touch || freeMode()) drag.tEl = clamp(drag.tEl + dy * 0.18, freeMode() ? -30 : -14, freeMode() ? 45 : 16);
+    drag.last = performance.now(); document.body.style.userSelect = 'none'; root.classList.add('grabbing'); root.classList.remove('grab');
+  });
+  const endPtr = e => {
+    pointers.delete(e.pointerId); if (pointers.size < 2) pinch = 0;
+    document.body.style.userSelect = ''; root.classList.remove('grabbing');
+    if (ptr && ptr.moved < 6 && (chapter === 'delomrader' || freeMode()) && e.type === 'pointerup') { const id = zoneAt(e.clientX, e.clientY); if (id) window.dispatchEvent(new CustomEvent('pick', { detail: id })); }
+    ptr = null;
+  };
+  window.addEventListener('pointerup', endPtr); window.addEventListener('pointercancel', endPtr);
+  window.addEventListener('wheel', e => { if (!freeMode() || (e.target.closest && e.target.closest('.prospect,.compare'))) return; e.preventDefault(); exZoom = clamp(exZoom * Math.exp(-e.deltaY * 0.0012), 0.45, 4); refresh(); }, { passive: false });
+  const mouse = { x: 0, y: 0, cx: 0, cy: 0 };
+  if (!coarse) window.addEventListener('pointermove', e => { mouse.x = (e.clientX / window.innerWidth - 0.5) * 2; mouse.y = (e.clientY / window.innerHeight - 0.5) * 2; });
+
+  // ---------- Miljøkart (prosedyrelt, HDR overstyrer) ----------
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envU = { top: { value: new THREE.Color() }, hor: { value: new THREE.Color() }, bot: { value: new THREE.Color() }, sunCol: { value: new THREE.Color() }, sunDir: { value: new THREE.Vector3(-0.55, 0.65, 0.5).normalize() }, sunK: { value: 1 } };
+  const envScene = new THREE.Scene();
+  envScene.add(new THREE.Mesh(new THREE.SphereGeometry(50, 32, 16), new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, uniforms: envU,
+    vertexShader: 'varying vec3 vD; void main(){ vD = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: 'varying vec3 vD; uniform vec3 top, hor, bot, sunCol, sunDir; uniform float sunK; void main(){ vec3 d = normalize(vD); vec3 c = d.y > 0.0 ? mix(hor, top, pow(d.y, 0.55)) : mix(hor, bot, pow(-d.y, 0.5)); c += sunCol * pow(max(dot(d, sunDir), 0.0), 18.0) * sunK; gl_FragColor = vec4(c, 1.0); }' })));
+  const envC = { top: [0x6f9ad0, 0x0b1a3c], hor: [0xe6dccb, 0x35568c], bot: [0x3d4636, 0x0a1016], sun: [0xffd9a8, 0x8fb0ff] };
+  const bakeEnv = i => { envU.top.value.set(envC.top[i]); envU.hor.value.set(envC.hor[i]); envU.bot.value.set(envC.bot[i]); envU.sunCol.value.set(envC.sun[i]); envU.sunK.value = i ? 0.8 : 2.4; return pmrem.fromScene(envScene, 0, 0.1, 100).texture; };
+  let envDay = bakeEnv(0), envNight = bakeEnv(1); pmrem.dispose();
+  scene.environment = envDay;
+  const envMats = []; scene.traverse(o => { const m = o.material; if (m && m.isMeshStandardMaterial && !envMats.some(e => e[0] === m)) envMats.push([m, m.roughness >= 0.65 ? 0.3 : 1]); });
+
+  // ---------- Sol (08–21), dag/kveld ----------
+  let frames = 0, shadowBusy = 0, hourGoal = 14, hour = 14;
+  window.addEventListener('hour', e => { hourGoal = clamp(+e.detail, 8, 22); });
+  // Sommersol på Frekhaug (60,5° N): [klokke, kompassretning °, høyde over horisonten °]. Sol i sør ca. kl. 13:20 (sommertid).
+  const SUN = [[8, 80, 19], [10.5, 120, 36], [13.3, 180, 52], [16, 238, 40], [19.5, 288, 15], [21, 306, 5], [22, 318, 1]];
+  const sunAt = hr => { let i = 1; while (i < SUN.length - 1 && hr > SUN[i][0]) i++; const a = SUN[i - 1], b = SUN[i], t = clamp((hr - a[0]) / (b[0] - a[0]), 0, 1); return [lerp(a[1], b[1], t) * rad, lerp(a[2], b[2], t) * rad]; };
+  const SK = [[8, 0xd6e0f2, 2.0], [10, 0xfff0dc, 2.8], [13, 0xfff0d6, 3.1], [17, 0xffd9a8, 2.9], [19.5, 0xffbb84, 2.4], [21, 0xffb47c, 1.1], [21.6, 0xffa66e, 0.6]].map(([h, cc, i]) => [h, new THREE.Color(cc), i]); // kveld i rav, ikke rødoransje: rødt lys på kalkstein blir laksrosa
+  const sunKey = (hr, out) => { if (hr <= SK[0][0]) { out.copy(SK[0][1]); return SK[0][2]; } for (let i = 1; i < SK.length; i++) if (hr <= SK[i][0]) { const a = SK[i - 1], b = SK[i], t = (hr - a[0]) / (b[0] - a[0]); out.lerpColors(a[1], b[1], t); return lerp(a[2], b[2], t); } out.copy(SK[SK.length - 1][1]); return SK[SK.length - 1][2]; };
+  const moonC = new THREE.Color(0x7b9be0), hemiN = new THREE.Color(0x5c8c9c), hemiGD = new THREE.Color(0x3b4a3a), hemiGN = new THREE.Color(0x1a2630), white = new THREE.Color(0xffffff), tmpC = new THREE.Color();
+  const fogC = [new THREE.Color(0x12232a), new THREE.Color(0x0a121a)], skyT = [new THREE.Color(0x6288b8), new THREE.Color(0x0a1734)], skyH = [new THREE.Color(0xc9c2b2), new THREE.Color(0x2b4674)], hillC = [new THREE.Color(0x30494c), new THREE.Color(0x0a1526)];
+  const wShal = [new THREE.Color(0x3d6e72), new THREE.Color(0x1f4150)], wDeep = [new THREE.Color(0x13303c), new THREE.Color(0x0b1f2d)];
+  const dayDir = new THREE.Vector3(), moonDir = new THREE.Vector3(-17, 12, 7).normalize();
+  // Kveldslys: bare utvalgte vindusfelter og pullerter gløder (emisjon, fanges av bloom) – ytterveggene aldri
+  function applyLight(hr) {
+    const n = smoothstep(hr, 21.2, 22), [b, e] = sunAt(hr), el = Math.max(e, 4 * rad); // lav sol holdes litt over horisonten for skyggene
+    dayDir.set(Math.sin(b) * Math.cos(el), Math.sin(el), -Math.cos(b) * Math.cos(el)).lerp(moonDir, n).normalize(); // +X øst, +Z sør, −Z nord
+    sun.position.copy(dayDir).multiplyScalar(36);
+    const inten = sunKey(hr, tmpC);
+    // sol -> måne byttes mens lyset er nær null: oransje og blått blandet lineært gir rosa terreng i skumringen
+    sun.color.lerpColors(tmpC, moonC, smoothstep(n, 0.5, 0.75)); sun.intensity = inten * 0.82 * (1 - smoothstep(n, 0.3, 0.6)) + 1.1 * smoothstep(n, 0.65, 1);
+    // blåtime: kjølig, nøytral fyll fra kl. 20 så de tente vinduene bærer
+    hemi.color.copy(tmpC).lerp(white, 0.55).lerp(hemiN, Math.max(n, smoothstep(hr, 20, 21.6) * 0.6)); hemi.groundColor.lerpColors(hemiGD, hemiGN, n); hemi.intensity = lerp(0.62, 0.75, n);
+    scene.environment = n < 0.5 ? envDay : envNight;
+    const ke = lerp(0.6, 1, smoothstep(dayDir.y, 0.15, 0.65)) * (0.55 + 0.45 * Math.abs(1 - 2 * n));
+    envMats.forEach(e => { e[0].envMapIntensity = e[1] * ke; });
+    scene.fog.color.lerpColors(fogC[0], fogC[1], n);
+    waterU.uShal.value.lerpColors(wShal[0], wShal[1], n); waterU.uDeep.value.lerpColors(wDeep[0], wDeep[1], n);
+    waterU.uSunD.value.copy(dayDir); waterU.uSunC.value.copy(sun.color); waterU.uGl.value = lerp(0.8, 0.4, n);
+    vistaU.top.value.lerpColors(skyT[0], skyT[1], n); vistaU.hor.value.copy(skyH[0]).lerp(tmpC, smoothstep(hr, 15, 20) * 0.5).lerp(skyH[1], n); vistaU.sea.value.lerpColors(wDeep[0], wDeep[1], n);
+    ridges.forEach(([m, k]) => { m.material.color.lerpColors(hillC[0], hillC[1], n).lerp(vistaU.hor.value, 1 - k); });
+    const glow = smoothstep(hr, 20.3, 22); // varmt lys i et utvalg vindusbånd og i gatelys fra blåtimen
+    glowMats.forEach(m => { m.emissiveIntensity = glow * (m === M.lamp ? 2.6 : 1.7); });
+    bloom.enabled = glow > 0.001; // om dagen når ingenting over terskelen (vannet kappes ved 1,5), så bloom er bortkastet
+    waterU.uSky.value.copy(vistaU.hor.value).lerp(white, 0.15 * (1 - n));
+    bloom.threshold = lerp(1.5, 1.1, n); // over måneopplyst sand (~0,9), under vinduer (1,7) og lykter (2,6)
+    renderer.toneMappingExposure = lerp(1.0, 1.08, n); shadowBusy = 30;
+    return n;
+  }
+
+  // ---------- Post-processing: N8AO + bloom (alfa bevares, så hero-tittelen synes bak modellen) ----------
+  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthBuffer: false }));
+  composer.setPixelRatio(renderer.getPixelRatio());
+  class ScenePass extends Pass {
+    constructor() {
+      super(); this.camera = camera; this.ao = true; this.needsSwap = false;
+      this.quad = new FullScreenQuad(new THREE.ShaderMaterial({ uniforms: { t: { value: null } }, depthTest: false, depthWrite: false, blending: THREE.NoBlending,
+        vertexShader: 'varying vec2 u; void main(){ u = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }', fragmentShader: 'uniform sampler2D t; varying vec2 u; void main(){ gl_FragColor = texture2D(t, u); }' }));
+    }
+    render(r, write, read) { r.setRenderTarget(aoRT); r.clear(); r.render(scene, this.camera); if (!this.ao) { this.quad.material.uniforms.t.value = aoRT.texture; r.setRenderTarget(read); this.quad.render(r); } }
+  }
+  const makeAO = cam => {
+    const a = new N8AOPass(scene, cam, 4, 4); a.autoDetectTransparency = false;
+    Object.assign(a.configuration, { autoRenderBeauty: false, transparencyAware: false, gammaCorrection: false, halfRes: true, aoRadius: 0.55, distanceFalloff: 0.6, intensity: 2.2, aoSamples: 8, denoiseSamples: 4, denoiseRadius: 9, denoiseIterations: 1 });
+    Object.defineProperty(a, 'frame', { get: () => (frames & 1 ? Infinity : 0), set() {} }); // AO annenhver frame
+    a.configuration.color = new THREE.Color(0x0b1418); return a;
+  };
+  const aoOrtho = makeAO(camera), aoPersp = makeAO(pcam), aoRT = aoOrtho.beautyRenderTarget;
+  aoRT.samples = Math.min(4, renderer.capabilities.maxSamples || 4); aoPersp.beautyRenderTarget.dispose(); aoPersp.beautyRenderTarget = aoRT;
+  const renderPass = new ScenePass();
+  const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.28, 0.45, 0.85);
+  Object.assign(bloom.blendMaterial, { blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor });
+  composer.addPass(renderPass); composer.addPass(aoOrtho); composer.addPass(aoPersp); composer.addPass(bloom); composer.addPass(new OutputPass());
+  let night = applyLight(hour);
+
+  // ---------- Størrelse ----------
+  let W = 1, H = 1;
+  function resize() {
+    W = window.innerWidth; H = window.innerHeight;
+    renderer.setSize(W, H, false); composer.setSize(W, H);
+    { const p = renderer.getPixelRatio() * 0.32; bloom.setSize(Math.round(W * p), Math.round(H * p)); }
+    const aspect = W / H, halfH = Math.max(13, 16 / aspect), halfW = halfH * aspect; path = null;
+    Object.assign(camera, { left: -halfW, right: halfW, top: halfH, bottom: -halfH }); pcam.aspect = aspect; refresh();
+  }
+  window.addEventListener('resize', resize); resize();
+
+  // ---------- Projiserte markører ----------
+  const pinEls = [...document.querySelectorAll('.pin')], poiEls = [...document.querySelectorAll('.poi')], pv = new THREE.Vector3();
+  const proj = (p, el, clampX) => {
+    pv.copy(p); pv.y += world.position.y; pv.project(activeCam);
+    let x = (pv.x * 0.5 + 0.5) * W, y = (-pv.y * 0.5 + 0.5) * H; if (clampX) { const minX = W >= 860 ? 580 : 26; x = Math.min(Math.max(x, minX), Math.max(minX, W - el.offsetWidth - 2)); y = Math.min(Math.max(y, 110), H - 60); }
+    el.style.transform = `translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,0)`;
+  };
+  // Horisontkompass fra toppen: kompassretning (0 = nord) -> punkt 60 enheter (~1,4 km) unna, i øyehøyde
+  const horizon = [...document.querySelectorAll('.hz')].map(el => { const b = +el.dataset.bearing * rad; return [el, new THREE.Vector3(EYE.p.x + Math.sin(b) * 60, EYE.p.y + 0.4, EYE.p.z - Math.cos(b) * 60)]; });
+  let hzOn = false;
+  function updateMarkers(vs) {
+    const L = activeLayer(), on = freeMode() && L === 'utsikt' && vs > 0.75;
+    if (on !== hzOn) { hzOn = on; root.classList.toggle('horizon-on', on); }
+    // punkter bak kameraet skjules; punkter foran men utenfor bildet legges inn mot kanten (smal mobilskjerm)
+    if (on) horizon.forEach(([el, p]) => { pv.copy(p).project(activeCam); const out = Math.abs(pv.x) > 0.8; el.style.visibility = pv.z > 1 ? 'hidden' : ''; el.classList.toggle('edge', out); const hw = el.offsetWidth / 2 + 8; el.style.transform = `translate3d(${clamp((pv.x * 0.5 + 0.5) * W, hw, W - hw).toFixed(1)}px,${((-pv.y * 0.5 + 0.5) * H).toFixed(1)}px,0)`; });
+    if ((chapter === 'kvaliteter' && !freeMode()) || (freeMode() && L === 'gront')) poiEls.forEach(el => poiPts[el.dataset.poi] && proj(poiPts[el.dataset.poi], el, !freeMode()));
+    if ((chapter === 'delomrader' && !freeMode()) || (freeMode() && L === 'delomrader' && !detailId)) pinEls.forEach(el => zones[el.dataset.zone] && proj(zones[el.dataset.zone].top, el));
+    root.dataset.layer = L;
+  }
+
+  // Lagvisning: plankart på terrenget, grønt / veg, og hvor mye volumene trer frem
+  const layerK = { plan: 0, green: 0, road: 0, dim: 0, coast: 0 };
+  const LAYERS = { oversikt: [0, 0, 0, 0, 0], delomrader: [0.7, 0, 0, 0, 0], gront: [0.85, 1, 0, 0.45, 1], vei: [0.8, 0, 1, 0.55, 0], utsikt: [0, 0, 0, 0, 0] };
+  const baseOpacity = new Map();
+  Object.values(zones).forEach(z => z.mats.forEach(m => baseOpacity.set(m, m.opacity)));
+
+  const asphaltC = asphalt.color.clone(), trailC = trail.color.clone(), goldC = new THREE.Color(0xe0b445);
+
+  // ---------- Løkke ----------
+  // Adaptiv oppløsning: griper bare inn ved stabilt tunge bilder (snitt > 42 ms i 5 × 120 bilder på rad), aldri under 1,0 på desktop,
+  // og skrur skarpheten opp igjen når det er luft. Korte lastetopper (ms > 250, f.eks. fanebytte) ignoreres.
+  const PR_MAX = Math.min(window.devicePixelRatio, 2), PR_MIN = Math.min(coarse ? 0.85 : 1, PR_MAX);
+  let last = performance.now(), pr = renderer.getPixelRatio(), acc = 0, cnt = 0, slow = 0, fast = 0;
+  const setPR = v => { pr = v; renderer.setPixelRatio(pr); composer.setPixelRatio(pr); resize(); };
+  function adapt(ms) {
+    if (ms > 250 || hold) return;
+    acc += ms; if (++cnt < 120) return;
+    const avg = acc / cnt; acc = cnt = 0; slow = avg > 42 ? slow + 1 : 0; fast = avg < 18 ? fast + 1 : 0;
+    if (slow >= 5) { slow = 0; if (pr > PR_MIN + 0.01) setPR(Math.max(PR_MIN, pr * 0.85)); else renderPass.ao = false; }
+    if (fast >= 3 && pr < PR_MAX - 0.01) { fast = 0; setPR(Math.min(PR_MAX, pr * 1.15)); }
+  }
+  function frame(now) {
+    adapt(now - last);
+    const dt = Math.min((now - last) / 1000, 0.05); last = now;
+    if (freeMode()) onPath = 0; else { goal = pathView(camState.t); if (speed > 2) onPath = Math.min(1, onPath + dt / 1.8); }
+    const k = reduce ? 1 : hold ? 0 : 1 - Math.exp(-dt * lerp(speed, 14, onPath * onPath));
+    const da = ((goal.az - cur.az + 540) % 360) - 180;
+    cur.az += da * k; cur.el += (goal.el - cur.el) * k; cur.zoom += (goal.zoom - cur.zoom) * k; cur.sx += (goal.sx - cur.sx) * k; cur.sy += (goal.sy - cur.sy) * k; cur.tgt.lerp(goal.tgt, k);
+    if (!freeMode() && now - drag.last > 4000) { drag.tAz = 0; drag.tEl = 0; }
+    const kd = 1 - Math.exp(-dt * (drag.tAz === 0 && drag.tEl === 0 ? 1.6 : 7));
+    drag.az += (drag.tAz - drag.az) * kd; drag.el += (drag.tEl - drag.el) * kd;
+    mouse.cx += (mouse.x - mouse.cx) * 0.06; mouse.cy += (mouse.y - mouse.cy) * 0.06;
+
+    const vGoal = goal.view ? 1 : 0; vb += (vGoal - vb) * (reduce ? 1 : 1 - Math.exp(-dt * 2.2)); if (Math.abs(vGoal - vb) < 0.0008) vb = vGoal;
+    const vs = vb * vb * (3 - 2 * vb), az = (cur.az + drag.az) * rad, el = clamp(cur.el + drag.el, lerp(4, -14, vs), 88) * rad;
+    camera.position.set(cur.tgt.x + Math.sin(az) * Math.cos(el) * D, cur.tgt.y + Math.sin(el) * D, cur.tgt.z + Math.cos(az) * Math.cos(el) * D);
+    camera.position.x += Math.cos(az) * mouse.cx * 1.4; camera.position.z -= Math.sin(az) * mouse.cx * 1.4; camera.position.y -= mouse.cy * 0.9;
+    camera.lookAt(cur.tgt); camera.zoom = cur.zoom; camera.setViewOffset(W, H, -cur.sx * W, cur.sy * H, W, H); camera.updateProjectionMatrix();
+    activeCam = camera;
+    if (vs > 0) { // glid fra ortografisk til perspektiv og ned på toppen av Furefjellet
+      const hh = camera.top / cur.zoom, fov = clamp(lerp(1.5, VIEW_FOV / clamp(exZoom, 0.75, 2.2), vs), 1.5, 75), dist = hh / Math.tan(lerp(1.5, VIEW_FOV, vs) * rad / 2);
+      dirV.set(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
+      eyeV.copy(cur.tgt).addScaledVector(dirV, dist).lerp(EYE.p, smoothstep(vs, 0.6, 1)); eyeV.y += world.position.y;
+      pcam.position.copy(eyeV); pcam.lookAt(eyeV.x - dirV.x, eyeV.y - dirV.y, eyeV.z - dirV.z);
+      pcam.fov = fov; pcam.near = Math.max(0.06, dist - 70); pcam.far = dist + 320; pcam.setViewOffset(W, H, -cur.sx * W, cur.sy * H, W, H); pcam.updateProjectionMatrix();
+      scene.fog.near = lerp(46 + dist - D, 30, smoothstep(vs, 0.6, 1)); scene.fog.far = lerp(98 + dist - D, 170, smoothstep(vs, 0.6, 1));
+      scene.fog.color.lerpColors(fogC[0], fogC[1], night).lerp(vistaU.hor.value, smoothstep(vs, 0.5, 1));
+      activeCam = pcam;
+    } else { scene.fog.near = 46; scene.fog.far = 98; }
+    renderPass.camera = activeCam;
+    aoOrtho.enabled = renderPass.ao && activeCam === camera; aoPersp.enabled = renderPass.ao && activeCam === pcam;
+    bloom.strength = lerp(0.28, 0.48, night) * lerp(1, 0.4, vs);
+    vista.visible = vs > 0.35; plinth.forEach(m => { m.visible = vs <= 0.35; }); waterU.uVista.value = smoothstep(vs, 0.35, 1); if (!hasGLB) zones.BT.g.visible = vs < 0.5; // fremtidige volumer stenger ikke utsikten
+    if (vista.visible) { const a = smoothstep(vs, 0.4, 0.95); vistaU.uA.value = a; ridges.forEach(([m]) => { m.material.opacity = a; }); }
+
+    if (Math.abs(hourGoal - hour) > 0.002) { hour += (hourGoal - hour) * (reduce ? 1 : 1 - Math.exp(-dt * 5)); night = applyLight(hour); }
+    else if (hour !== hourGoal) { hour = hourGoal; night = applyLight(hour); }
+    stars.material.opacity = night * (0.78 + 0.1 * Math.sin(now / 1250));
+
+    // lagene glir mykt over i hverandre
+    const tgtL = LAYERS[activeLayer()] || LAYERS.oversikt, kl = reduce ? 1 : 1 - Math.exp(-dt * 3);
+    ['plan', 'green', 'road', 'dim', 'coast'].forEach((key, i) => { layerK[key] += (tgtL[i] - layerK[key]) * kl; });
+    TU.uPlanK.value = layerK.plan; TU.uGreen.value = layerK.green; TU.uRoad.value = layerK.road;
+    // veg-laget farger 3D-veiene gule, grønt-laget løfter frem turstiene
+    asphalt.color.copy(asphaltC).lerp(goldC, layerK.road); trail.color.copy(trailC).lerp(goldC, layerK.coast);
+    // trinnvelgeren: bygde trinn solide, senere trinn nesten gjennomsiktige; «~800» løfter de fremtidige volumene
+    const ph = phaseOn() ? PHASE[phase] : 0;
+    for (const [id, z] of Object.entries(zones)) {
+      const tk = !ph ? 1 : PHASE[id] > ph ? 0.1 : id === 'BT' ? 2.6 : 1;
+      z.k += (tk - z.k) * kl;
+      for (const m of z.mats) { const op = Math.min(1, baseOpacity.get(m) * (1 - layerK.dim) * z.k); if (Math.abs(m.opacity - op) > 0.002) { m.opacity = op; m.transparent = op < 0.999; m.depthWrite = op > 0.5; } }
+    }
+
+        const t = now / 1000; waterU.uT.value = reduce ? 0 : t;
+    if (!reduce) birds.forEach(b => { const a = t * b.sp + b.ph, dir = Math.sign(b.sp); b.g.position.set(b.x + Math.cos(a) * b.rad, b.y + Math.sin(t * 0.3 + b.ph) * 0.5, b.z + Math.sin(a) * b.rad * 0.7); b.g.rotation.set(0, Math.atan2(Math.sin(a) * dir, -Math.cos(a) * 0.7 * dir), -0.22 * dir); const fl = Math.sin(t * 5 + b.ph * 3) * 0.3 * Math.max(0, Math.sin(t * 0.45 + b.ph)); b.l.rotation.z = -fl - 0.08; b.r.rotation.z = fl + 0.08; });
+
+    const active = detailId || (explore ? hoverId || (ph && ph < 6 ? phase : null) : chapter === 'delomrader' ? previewId : null);
+    selRing.visible = !!active && vs < 0.3;
+    if (active) { const z = zones[active], pulse = 1 + Math.sin(now / 420) * 0.03; selRing.position.set(z.ctr.x, 0.1 + yAt(z.ctr.x, z.ctr.z), z.ctr.z); selRing.scale.setScalar(z.r * pulse); }
+
+    updateMarkers(vs);
+    // skyggene er statiske (sol, trær og bygg står stille): tegnes bare på nytt etter applyLight(), ellers aldri
+    renderer.shadowMap.needsUpdate = shadowBusy > 0 && frames % 2 === 0; if (shadowBusy > 0) shadowBusy--;
+    composer.render(dt);
+    if (++frames === 3) signalReady();
+    requestAnimationFrame(frame);
+  }
+  if (import.meta.env.DEV) window.__f = { renderer, bloom, scene, renderPass, aoRT, zones, TU, terrain, water, hAt, cam: () => activeCam, composer, sun };
+  const begin = () => { last = performance.now(); requestAnimationFrame(frame); };
+
+  // ---------- Ekte modell (.glb) og HDR-himmel – brukes automatisk når filene ligger i public/models ----------
+  const external = Promise.all([loadGLB(project.model.modelUrl), loadHDR(project.model.hdrDay, renderer), loadHDR(project.model.hdrNight, renderer)]).then(([gltf, d, n]) => {
+    if (d) envDay = d; if (n) envNight = n;
+    if (gltf) { // shortcut: en Blender-modell legges oppå terrenget og erstatter volumene; navngitte delfelt (Zone_B1 …) kan kobles på senere
+      const m = project.model; gltf.scale.setScalar(m.scale); gltf.position.fromArray(m.position); gltf.rotation.y = m.rotationY; world.add(gltf);
+      gltf.traverse(o => { if (o.isMesh) o.castShadow = o.receiveShadow = true; });
+      hasGLB = true; Object.values(zones).forEach(z => { z.g.visible = false; });
+    }
+    if (d || n || gltf) night = applyLight(hour);
+  }).catch(e => console.info('Bruker innebygd modell.', e.message));
+  const compiling = (async () => {
+    await Promise.race([external, new Promise(r => setTimeout(r, 12000))]);
+    renderer.setRenderTarget(aoRT); const c = renderer.compileAsync(scene, camera); renderer.setRenderTarget(null); return c;
+  })();
+  Promise.race([compiling, new Promise(r => setTimeout(r, 14000))]).then(begin, begin);
+}

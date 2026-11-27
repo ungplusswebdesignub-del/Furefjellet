@@ -1,0 +1,10 @@
+node_modules/
+dist/
+tests/shots/
+_underlag/
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*
+.claude/settings.local.json
+/=

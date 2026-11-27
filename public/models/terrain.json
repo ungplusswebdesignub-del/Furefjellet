@@ -1,0 +1,21 @@
+{
+  "crs": "EUREF89 UTM32 (EPSG:25832)",
+  "source": "Kartverket, Meland 5pkt 2015 (DTM) + plankart 17018 (19.03.2026)",
+  "origin": {
+    "e": 291625,
+    "n": 6713800
+  },
+  "size": 1000,
+  "resolution": 2,
+  "width": 500,
+  "height": 500,
+  "scale": 500,
+  "min": 0,
+  "max": 103.56,
+  "peak": {
+    "e": 291878,
+    "n": 6714601
+  },
+  "estimatedShare": 0.53,
+  "note": "Rad 0 er nord. terrain-mask.png: 255 målt, 128 sjø, 0 estimert fra plankartets koter."
+}

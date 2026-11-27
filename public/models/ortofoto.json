@@ -1,0 +1,14 @@
+{
+  "source": "Esri World Imagery",
+  "attribution": "Flyfoto: Esri, Maxar, Earthstar Geographics",
+  "zoom": 17,
+  "crs": "EUREF89 UTM32 (EPSG:25832)",
+  "origin": {
+    "e": 291625,
+    "n": 6713800
+  },
+  "size": 1000,
+  "width": 2048,
+  "height": 2048,
+  "rowOrder": "nord først"
+}
