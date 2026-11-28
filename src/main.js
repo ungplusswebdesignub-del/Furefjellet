@@ -284,10 +284,39 @@ soundBtn.addEventListener('click', () => {
 });
 document.addEventListener('click', e => { if (e.target.closest('button,a')) click(); }, true);
 const lightbox = $('lightbox');
+// Lysboks: blar gjennom alle bildene i samme gruppe (galleriet eller ett delområde)
+let lbGroup = [], lbIdx = 0;
+function lbShow(i) {
+  lbIdx = (i + lbGroup.length) % lbGroup.length;
+  const b = lbGroup[lbIdx], im = lightbox.querySelector('img');
+  im.src = b.dataset.full; im.alt = b.querySelector('img').alt;
+  $('lbTitle').textContent = b.dataset.title || im.alt;
+  $('lbCount').textContent = `${lbIdx + 1} / ${lbGroup.length}`;
+  $('lbIll').hidden = !b.parentElement.querySelector('.ill');
+}
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-full]');
-  if (b) { const im = lightbox.querySelector('img'); im.src = b.dataset.full; im.alt = b.querySelector('img').alt; $('lbIll').hidden = !b.parentElement.querySelector('.ill'); lightbox.showModal(); }
-  else if (lightbox.open && lightbox.contains(e.target) && e.target.tagName !== 'IMG') lightbox.close();
+  if (b) {
+    const group = b.closest('.strip-track, #prShots');
+    lbGroup = group ? [...group.querySelectorAll('[data-full]')] : [b];
+    lightbox.classList.toggle('single', lbGroup.length < 2);
+    lbShow(lbGroup.indexOf(b)); lightbox.showModal();
+  } else if (lightbox.open) {
+    if (e.target.closest('#lbPrev')) lbShow(lbIdx - 1);
+    else if (e.target.closest('#lbNext')) lbShow(lbIdx + 1);
+    else if (e.target === lightbox || e.target.closest('.lb-close') || e.target.classList.contains('lb-stage')) lightbox.close();
+  }
+});
+lightbox.addEventListener('keydown', e => {
+  if (e.key === 'ArrowLeft') { e.preventDefault(); lbShow(lbIdx - 1); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); lbShow(lbIdx + 1); }
+});
+let swipeX = null;
+lightbox.addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse') swipeX = e.clientX; });
+lightbox.addEventListener('pointerup', e => {
+  if (swipeX === null) return;
+  const dx = e.clientX - swipeX; swipeX = null;
+  if (Math.abs(dx) > 50 && lbGroup.length > 1) lbShow(lbIdx + (dx < 0 ? 1 : -1));
 });
 
 $('year').textContent = new Date().getFullYear();
@@ -317,7 +346,7 @@ form.addEventListener('submit', async e => {
   const res = inputs.map(validate);
   if (res.includes(false)) { inputs[res.indexOf(false)].focus(); return; }
   const v = n => form.elements[n].value.trim(), c = project.contact;
-  const data = { rolle: chips.find(x => x.getAttribute('aria-checked') === 'true').dataset.role, tema: v('tema'), navn: v('navn'), epost: v('epost'), telefon: v('telefon'), melding: v('melding') };
+  const data = { rolle: chips.find(x => x.getAttribute('aria-checked') === 'true').dataset.role, tema: v('tema') || 'Generelt', navn: v('navn'), epost: v('epost'), telefon: v('telefon'), melding: v('melding') };
   msgText = `Rolle: ${data.rolle}\nGjelder: ${data.tema}\nNavn: ${data.navn}\nE-post: ${data.epost}\nTelefon: ${data.telefon || '–'}\n\n${data.melding}`;
   let sent = false;
   if (c.formEndpoint) { // direkte innsending (Formspree, Web3Forms o.l.)

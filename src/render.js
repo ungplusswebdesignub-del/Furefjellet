@@ -8,7 +8,7 @@ const stat = s => `<div><dd class="count" data-count="${s.value}"${s.dec ? ` dat
 
 // Bilde med fast merking når det er en illustrasjon
 export const frame = (img, has, cls = '') => has.has(img.src)
-  ? `<figure class="shot ${cls}"><button type="button" data-full=".${img.src}" aria-label="Vis ${esc(img.alt)} i fullskjerm"><img src=".${img.src}" alt="${esc(img.alt)}" loading="lazy" decoding="async"></button>${img.ill ? `<span class="ill">${esc(ILL)}</span>` : ''}<figcaption>${esc(img.title)}</figcaption></figure>`
+  ? `<figure class="shot ${cls}"><button type="button" data-full=".${img.src}" data-title="${esc(img.title)}" aria-label="Vis ${esc(img.alt)} i fullskjerm"><img src=".${img.src}" alt="${esc(img.alt)}" loading="lazy" decoding="async"><span class="zoom-hint" aria-hidden="true">Klikk for fullskjerm</span></button>${img.ill ? `<span class="ill">${esc(ILL)}</span>` : ''}<figcaption>${esc(img.title)}</figcaption></figure>`
   : '';
 
 export function head(has) {
@@ -103,17 +103,24 @@ export function page(has) {
         <h3 class="sub-title" id="docsTitle">${esc(p.development.docsTitle)}</h3>
         <ul>${docs.map(d => `<li><a href=".${d.src}" target="_blank" rel="noopener">${esc(d.title)}<span>PDF</span></a></li>`).join('')}</ul>
       </section>` : ''}
-      <div class="panel glass rv" id="kontakt">
+    </div>
+  </section>
+
+  <section class="closing" id="kontakt" aria-labelledby="kontaktTitle">
+    <div class="closing-head"><h2 class="display" id="kontaktTitle">Prosjektinformasjon og innspill</h2></div>
+    <div class="closing-grid">
+      <div class="closing-info">${p.closing.map(([t, txt]) => `<article class="ex-card"><span class="ex-tag">Eksempeltekst – forslag til innhold</span><h3>${esc(t)}</h3>${txt.map(s => `<p>${esc(s)}</p>`).join('')}</article>`).join('')}</div>
+      <div class="panel glass">
         <h3 class="panel-title">${esc(c.title)}</h3>
         <p class="form-intro">${esc(c.intro)}</p>
         <form id="contact-form" novalidate>
           <div class="field"><span class="lbl" id="roleLbl">Jeg er</span><div class="chips" role="radiogroup" aria-labelledby="roleLbl">${c.roles.map((r, i) => `<button type="button" class="chip" role="radio" data-role="${esc(r)}" aria-checked="${i === 0}">${esc(r)}</button>`).join('')}</div></div>
-          <div class="field"><label for="tema">Gjelder</label><select id="tema" name="tema">${c.topics.map(t => `<option>${esc(t)}</option>`).join('')}</select></div>
-          <div class="field"><label for="navn">Navn</label><input id="navn" name="navn" type="text" autocomplete="name" required><span class="error" aria-live="polite"></span></div>
-          <div class="field"><label for="epost">E-post</label><input id="epost" name="epost" type="email" autocomplete="email" required><span class="error" aria-live="polite"></span></div>
-          <div class="field"><label for="telefon">Telefon (valgfritt)</label><input id="telefon" name="telefon" type="tel" autocomplete="tel"><span class="error" aria-live="polite"></span></div>
-          <div class="field"><label for="melding">Melding</label><textarea id="melding" name="melding" rows="3"></textarea></div>
-          <button type="submit" class="btn">Send henvendelse</button>
+          <div class="field"><label for="tema">Gjelder</label><select id="tema" name="tema"><option value="" disabled selected>Velg tema – f.eks. Natur, kyststi og friluft</option>${c.topics.map(t => `<option>${esc(t)}</option>`).join('')}</select></div>
+          <div class="field"><label for="navn">Navn</label><input id="navn" name="navn" type="text" autocomplete="name" placeholder="F.eks. Kari Nordmann" required><span class="error" aria-live="polite"></span></div>
+          <div class="field"><label for="epost">E-post</label><input id="epost" name="epost" type="email" autocomplete="email" placeholder="F.eks. kari@eksempel.no" required><span class="error" aria-live="polite"></span></div>
+          <div class="field"><label for="telefon">Telefon (valgfritt)</label><input id="telefon" name="telefon" type="tel" autocomplete="tel" placeholder="F.eks. 900 00 000"><span class="error" aria-live="polite"></span></div>
+          <div class="field"><label for="melding">Melding</label><textarea id="melding" name="melding" rows="5" placeholder="Eksempel: Jeg går ofte turen fra Frekhaug sentrum ned mot sjøen. Blir dagens tursti gjennom furuskogen bevart, og hvordan er adkomsten til kyststien tenkt i anleggsperioden? Det hadde også vært fint å vite om det kommer parkering ved turstartpunktet."></textarea></div>
+          <button type="submit" class="btn">Send innspill</button>
         </form>
         <div class="confirm" id="confirm" role="status" tabindex="-1" hidden>
           <h3 class="panel-title" id="confirmTitle">${esc(c.thanks)}</h3>
@@ -131,12 +138,12 @@ export function page(has) {
 
 <footer class="footer">
   <div class="foot-grid">
-    <div><p class="foot-brand">${esc(p.company)}</p><p class="dim">${esc(p.plan)}</p></div>
-    <div><p class="dim">Adresse</p><p>${c.address.map(esc).join('<br>')}</p></div>
-    <div><p class="dim">Kontakt</p><p>${c.phone ? `<a href="tel:${esc(c.phone.replace(/\s/g, ''))}">${esc(c.phone)}</a><br>` : ''}<a href="mailto:${esc(c.email)}">${esc(c.email)}</a></p></div>
-    <div><p class="dim">Kapitler</p><p>${ch.map(([id, t]) => `<a href="#${id}">${esc(t)}</a>`).join('<br>')}</p></div>
+    <div><p class="foot-brand"><span class="mark" aria-hidden="true"></span>${esc(p.name)}</p><p class="dim">${esc(p.plan)}</p><p class="foot-about">Eksempeltekst: Furefjellet er et langsiktig stedsutviklingsprosjekt på Frekhaug i Alver, der nye tun skal bygges etappevis med kystfuruskogen og sjøen som ramme.</p></div>
+    <nav aria-label="Hurtiglenker"><p class="foot-h">Hurtiglenker</p><ul>${[...ch, ['galleri', 'Steder og skisser'], ['kontakt', 'Innspill']].map(([id, t]) => `<li><a href="#${id}">${esc(t)}</a></li>`).join('')}</ul></nav>
+    <div><p class="foot-h">Plandokumenter</p><ul>${docs.length ? docs.map(d => `<li><a href=".${d.src}" target="_blank" rel="noopener">${esc(d.title)}</a></li>`).join('') : '<li class="dim">Legges ut når de er klare</li>'}</ul></div>
+    <div><p class="foot-h">Kontakt <span class="ex-tag">Eksempel</span></p><p>${c.address.map(esc).join('<br>')}<br>${c.phone ? `<a href="tel:${esc(c.phone.replace(/\s/g, ''))}">${esc(c.phone)}</a><br>` : ''}<a href="mailto:${esc(c.email)}">${esc(c.email)}</a></p><p class="dim foot-small">Kontaktinformasjonen er et eksempel og kan endres.</p></div>
   </div>
-  <div class="foot-bottom dim"><span>© <span id="year">2026</span> ${esc(p.company)}, ${esc(p.place)}</span><span>${esc(p.disclaimer)}</span></div>
+  <div class="foot-bottom dim"><span>© <span id="year">2026</span> ${esc(p.company)}, ${esc(p.place)}</span><span class="ill foot-ill">${esc(ILL)}</span></div>
 </footer>
 
 <!-- Delområde: sidepanel, lagvelger og solbar -->
@@ -198,5 +205,11 @@ export function page(has) {
     <p class="pr-note">${esc(p.zones.note)}</p>
   </div>
 </div>
-<dialog class="lightbox" id="lightbox" aria-label="Bilde"><img alt=""><span class="ill" id="lbIll" hidden>${esc(ILL)}</span><button type="button" class="pr-close" aria-label="Lukk bilde">✕</button></dialog>`;
+<dialog class="lightbox" id="lightbox" aria-label="Bilde">
+  <div class="lb-stage"><img alt=""></div>
+  <button type="button" class="lb-nav lb-prev" id="lbPrev" aria-label="Forrige bilde (←)"><span aria-hidden="true">←</span> Forrige</button>
+  <button type="button" class="lb-nav lb-next" id="lbNext" aria-label="Neste bilde (→)">Neste <span aria-hidden="true">→</span></button>
+  <div class="lb-bar"><p class="lb-title" id="lbTitle"></p><span class="lb-count" id="lbCount" aria-live="polite"></span><span class="ill" id="lbIll" hidden>${esc(ILL)}</span></div>
+  <button type="button" class="pr-close lb-close" aria-label="Lukk bilde (Esc)">✕</button>
+</dialog>`;
 }

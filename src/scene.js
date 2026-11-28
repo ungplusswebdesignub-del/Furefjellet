@@ -219,7 +219,7 @@ async function main(renderer) {
         // tynn, lys strandlinje der vannet møter land
         float shore = 1.0 - smoothstep(0.035, 0.035 + max(fwidth(vDep) * 1.5, 0.03), vDep);
         diffuseColor.rgb = mix(diffuseColor.rgb, ${lin(0xcfd8d4)}, shore * 0.75);
-        diffuseColor.a = max(mix(0.86, 0.98, smoothstep(0.1, 1.2, vDep)), shore) * (1.0 - uVista * smoothstep(${(S * 0.36).toFixed(2)}, ${(S * 0.49).toFixed(2)}, max(abs(vLoc.x), abs(vLoc.y))));`)
+        diffuseColor.a = max(mix(0.86, 0.98, smoothstep(0.1, 1.2, vDep)), shore) * (1.0 - uVista * smoothstep(${(S * 0.26).toFixed(2)}, ${(S * 0.49).toFixed(2)}, length(vLoc)));`) // rund uttoning: ingen rette kanter i Fjordutsikt
       .replace('#include <emissivemap_fragment>', `vec3 Vw = isOrthographic ? vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]) : normalize(cameraPosition - vWp);
         vec2 q = vWp.xz * vec2(2.2, 3.4), rp = vec2(wn(q + uT * 0.3) - 0.5, wn(q.yx * 1.1 - uT * 0.27) - 0.5) * 0.09 + vec2(wn(q * 2.7 - uT * 0.5) - 0.5, wn(q.yx * 3.1 + uT * 0.55) - 0.5) * 0.035; // rolige krusninger: små normalutslag gir ingen hvite flekker
         vec3 Nw = normalize(vec3(rp.x, 1.0, rp.y));
@@ -611,11 +611,33 @@ async function main(renderer) {
   }
 
   // ---------- Stjerner, utsikt-kulisse ----------
-  const starGeo = new THREE.BufferGeometry(), sp = [];
-  for (let i = 0; i < 900; i++) sp.push((Math.random() - 0.5) * 170, (Math.random() - 0.5) * 170, -150);
-  starGeo.setAttribute('position', new THREE.Float32BufferAttribute(sp, 3));
-  const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xe9ece7, size: 1.7, sizeAttenuation: false, transparent: true, opacity: 0, depthWrite: false, fog: false }));
+  // Myke, runde stjerner (ShaderMaterial): variasjon i størrelse og farge, tones helt ut mot horisonten (uDome)
+  const starU = { uA: { value: 0 }, uPR: { value: 1 }, uT: { value: 0 } };
+  const starMat = dome => new THREE.ShaderMaterial({
+    uniforms: { ...starU, uDome: { value: dome ? 1 : 0 } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, premultipliedAlpha: true,
+    vertexShader: `attribute float aSize, aPh; attribute vec3 aCol; uniform float uPR, uT, uDome; varying vec3 vC; varying float vK;
+      void main(){ vec3 d = normalize(mat3(modelMatrix) * position);
+        vK = mix(1.0, smoothstep(0.06, 0.3, d.y), uDome) * (0.82 + 0.18 * sin(uT * (0.6 + aPh) + aPh * 40.0)); vC = aCol;
+        gl_PointSize = aSize * uPR; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `uniform float uA; varying vec3 vC; varying float vK;
+      void main(){ vec2 q = gl_PointCoord - 0.5; float r = dot(q, q) * 4.0; float a = exp(-r * 3.2) * (1.0 - smoothstep(0.7, 1.0, r));
+        a *= uA * vK; if (a < 0.003) discard; gl_FragColor = vec4(vC * a, a); }` // < 1: ingen hard bloom
+  });
+  const starAttrs = (g, n, pos) => {
+    const sz = [], col = [], ph = [], tint = [[0.86, 0.9, 1], [1, 0.97, 0.9], [1, 0.9, 0.78], [0.92, 0.94, 0.95]];
+    for (let i = 0; i < n; i++) { const r = Math.random(); sz.push(2.2 + Math.pow(r, 5) * 4.4); const t = tint[Math.floor(Math.random() * tint.length)], b = 0.6 + Math.pow(r, 3) * 0.38; col.push(t[0] * b, t[1] * b, t[2] * b); ph.push(Math.random()); }
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('aSize', new THREE.Float32BufferAttribute(sz, 1));
+    g.setAttribute('aCol', new THREE.Float32BufferAttribute(col, 3)); g.setAttribute('aPh', new THREE.Float32BufferAttribute(ph, 1)); return g;
+  };
+  // Oversikt (ortografisk kamera): flat stjernebakgrunn bak modellen
+  const flatPos = []; for (let i = 0; i < 900; i++) flatPos.push((Math.random() - 0.5) * 170, (Math.random() - 0.5) * 170, -150);
+  const stars = new THREE.Points(starAttrs(new THREE.BufferGeometry(), 900, flatPos), starMat(false));
   stars.frustumCulled = false; camera.add(stars); scene.add(camera);
+  // Fjordutsikt: ekte 360° kuppel sentrert på kameraet, roterer om himmelpolen (~60° N) med klokkeslettet
+  const domePos = []; for (let i = 0; i < 4200; i++) { const u = Math.random() * 2 - 1, a = Math.random() * Math.PI * 2, s = Math.sqrt(1 - u * u); domePos.push(Math.cos(a) * s * 138, u * 138, Math.sin(a) * s * 138); }
+  const starDome = new THREE.Points(starAttrs(new THREE.BufferGeometry(), 4200, domePos), starMat(true));
+  starDome.frustumCulled = false; starDome.renderOrder = -9.5;
+  const starPivot = new THREE.Group(); starPivot.rotation.x = -(90 - 60.4) * Math.PI / 180; starPivot.add(starDome); starPivot.visible = false; scene.add(starPivot);
   const vistaU = { top: { value: new THREE.Color() }, hor: { value: new THREE.Color() }, sea: waterU.uDeep, uA: { value: 0 } }; // samme farge-objekt som fjorden i modellen
   const vista = new THREE.Group(); vista.visible = false; scene.add(vista);
   const ridges = [];
@@ -624,8 +646,10 @@ async function main(renderer) {
     const sky = new THREE.Mesh(new THREE.SphereGeometry(150, 40, 24), new THREE.ShaderMaterial({ side: THREE.BackSide, transparent: true, depthWrite: false, uniforms: vistaU, vertexShader: vs,
       fragmentShader: 'varying vec3 vP; uniform vec3 top, hor; uniform float uA; void main(){ float y = normalize(vP).y; gl_FragColor = vec4(mix(hor, top, pow(clamp(y * 1.5, 0.0, 1.0), 0.6)), uA); }' }));
     sky.renderOrder = -10; vista.add(sky);
-    const sea = new THREE.Mesh(new THREE.CircleGeometry(149, 64).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({ transparent: true, uniforms: vistaU, vertexShader: vs,
-      fragmentShader: 'varying vec3 vP; uniform vec3 sea, hor; uniform float uA; void main(){ float r = length(vP.xz); gl_FragColor = vec4(mix(sea, hor, smoothstep(24.0, 145.0, r) * 0.75), uA); }' }));
+    // samme tåke som modellvannet, så overgangen fra modell til kulisse ikke danner en lys «boks»
+    const sea = new THREE.Mesh(new THREE.CircleGeometry(149, 64).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({ transparent: true, fog: true, uniforms: Object.assign(THREE.UniformsUtils.clone(THREE.UniformsLib.fog), vistaU),
+      vertexShader: '#include <fog_pars_vertex>\nvarying vec3 vP; void main(){ vP = position; vec4 mvPosition = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mvPosition;\n#include <fog_vertex>\n}',
+      fragmentShader: '#include <fog_pars_fragment>\nvarying vec3 vP; uniform vec3 sea, hor; uniform float uA; void main(){ float r = length(vP.xz); gl_FragColor = vec4(mix(sea, hor, 0.12 + smoothstep(24.0, 145.0, r) * 0.7), uA);\n#include <fog_fragment>\n}' }));
     sea.position.y = WL; sea.renderOrder = -8; vista.add(sea);
     const fb = (x, y) => (Math.sin(x * 1.7 + y * 0.9) + Math.sin(x * 0.6 - y * 1.3) + 2) / 4;
     [[120, 15, 0.28, 3], [98, 9.5, 0.5, 7], [78, 5, 0.72, 11]].forEach(([R0, hMax, k, f], li) => {
@@ -642,7 +666,6 @@ async function main(renderer) {
   // ---------- Kamera og lag ----------
   const narrow = () => window.innerWidth < 860;
   const pcam = new THREE.PerspectiveCamera(VIEW_FOV, 1, 0.05, 400); scene.add(pcam);
-  const stars2 = new THREE.Points(starGeo, stars.material); stars2.frustumCulled = false; stars2.position.z = 10; pcam.add(stars2);
   let activeCam = camera, vb = 0; const dirV = new THREE.Vector3(), eyeV = new THREE.Vector3();
   const D = 34.64, rad = Math.PI / 180;
   let explore = false, exZoom = 1, detailId = null, layer = 'oversikt', chapterLayer = 'oversikt', prMin = false, previewId = null, phase = 'alle';
@@ -909,7 +932,10 @@ async function main(renderer) {
 
     if (Math.abs(hourGoal - hour) > 0.002) { hour += (hourGoal - hour) * (reduce ? 1 : 1 - Math.exp(-dt * 5)); night = applyLight(hour); }
     else if (hour !== hourGoal) { hour = hourGoal; night = applyLight(hour); }
-    stars.material.opacity = night * (0.78 + 0.1 * Math.sin(now / 1250));
+    // stjernene fades jevnt inn i skumringen, aldri om dagen
+    starU.uA.value = smoothstep(hour, 20.4, 21.9); starU.uT.value = reduce ? 0 : now / 1000; starU.uPR.value = renderer.getPixelRatio();
+    stars.visible = starU.uA.value > 0 && activeCam === camera;
+    starPivot.visible = starU.uA.value > 0 && activeCam === pcam; starPivot.position.copy(pcam.position); starDome.rotation.y = hour / 24 * Math.PI * 2;
 
     // lagene glir mykt over i hverandre
     const tgtL = LAYERS[activeLayer()] || LAYERS.oversikt, kl = reduce ? 1 : 1 - Math.exp(-dt * 3);

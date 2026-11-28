@@ -55,7 +55,28 @@ for (const [mode, [width, height]] of Object.entries(sizes)) {
   // Ingen salgsinnhold igjen (krav fra oppdragsgiver)
   const text = await page.evaluate(() => document.body.innerText);
   check('ingen pris, status eller lånekalkulator', !/mill\.|Ledig|Reservert|Finansiering|Rom & plan|kalkulator/i.test(text));
-  console.log('  bilder i stripen (merket)', await page.$$eval('.strip .shot', s => s.length + ' (' + s.filter(x => x.querySelector('.ill')).length + ')'));
+  console.log('  bilder i galleriet (merket)', await page.$$eval('.strip .shot', s => s.length + ' (' + s.filter(x => x.querySelector('.ill')).length + ')'));
+  // Galleriet er et rutenett: alle bilder innenfor skjermbredden, ingen sidelengs forskyvning
+  check('galleri-rutenett uten sidelengs scroll', await page.evaluate(() => { const t = document.querySelector('.strip-track'); return getComputedStyle(t).display === 'grid' && [...t.querySelectorAll('.shot')].every(s => { const r = s.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth + 1; }); }));
+  // Lysboks: forrige/neste, piltaster og teller
+  const nShots = await page.$$eval('.strip [data-full]', b => b.length);
+  if (nShots) {
+    await page.evaluate(() => document.querySelector('.strip [data-full]').scrollIntoView({ block: 'center' })); await wait(800);
+    await page.evaluate(() => document.querySelector('.strip [data-full]').click()); await wait(500);
+    check('lysboks åpnet', await page.evaluate(() => document.getElementById('lightbox').open), await page.textContent('#lbCount'));
+    if (nShots > 1) {
+      await page.keyboard.press('ArrowRight'); await wait(200);
+      check('piltast → neste', (await page.textContent('#lbCount')) === `2 / ${nShots}`);
+      await page.click('#lbPrev'); await wait(200);
+      check('Forrige-knapp', (await page.textContent('#lbCount')) === `1 / ${nShots}`);
+      await page.keyboard.press('ArrowLeft'); await wait(200);
+      check('piltast ← går rundt', (await page.textContent('#lbCount')) === `${nShots} / ${nShots}`);
+    }
+    check('bildet passer i skjermen', await page.evaluate(() => { const r = document.querySelector('#lightbox img').getBoundingClientRect(); return r.width <= innerWidth * 0.9 + 1 && r.height <= innerHeight * 0.78 + 1; }));
+    await shot('lysboks');
+    await page.keyboard.press('Escape'); await wait(300);
+    check('lysboks lukket', !(await page.evaluate(() => document.getElementById('lightbox').open)));
+  }
 
   for (const id of ['B3', 'BH']) {
     await page.evaluate(i => document.querySelector(`.row[data-zone=${i}]`).scrollIntoView({ block: 'center' }), id); await wait(1500);
@@ -97,7 +118,10 @@ for (const [mode, [width, height]] of Object.entries(sizes)) {
   check('ingen horisontal scroll', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
   // Skjema uten endepunkt: ferdig utfylt e-post i stedet for at henvendelsen forsvinner
-  await page.evaluate(() => document.getElementById('kontakt').scrollIntoView({ block: 'center' })); await wait(800);
+  await page.evaluate(() => document.getElementById('kontakt').scrollIntoView({ block: 'start' })); await wait(1200); await shot('kontakt');
+  check('avslutning: to eksempelkort og fire footer-kolonner', await page.evaluate(() => document.querySelectorAll('#kontakt .ex-card').length === 2 && document.querySelector('.foot-grid').children.length === 4 && !!document.querySelector('.foot-bottom .ill')));
+  await page.evaluate(() => document.querySelector('.footer').scrollIntoView({ block: 'end' })); await wait(800); await shot('footer');
+  await page.evaluate(() => document.getElementById('contact-form').scrollIntoView({ block: 'center' })); await wait(800);
   await page.fill('#navn', 'Test Testesen'); await page.fill('#epost', 'test@example.com'); await page.fill('#melding', 'Hei');
   await page.click('#contact-form [type=submit]'); await wait(400);
   check('e-postfallback', (await page.getAttribute('#mailLink', 'href')).startsWith('mailto:') && await page.isVisible('#copyMsg'));

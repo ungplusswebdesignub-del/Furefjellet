@@ -124,7 +124,7 @@ export default {
   contact: {
     title: 'Ta kontakt',
     intro: 'Fortell oss hvem du er og hva du lurer på, så svarer vi deg direkte.',
-    roles: ['Boliginteressent', 'Utbygger / investor / bank', 'Nabo / nærmiljø', 'Annet'],
+    roles: ['Nabo / nærmiljø', 'Turgåer / friluftsliv', 'Grunneier / samarbeidspartner', 'Annet'],
     topics: ['Hele planområdet', 'Delfelt B1', 'Gårdsbarnehage BH', 'Delfelt B4', 'Delfelt B3', 'Delfelt B2 – Klyngetunet', 'Videre etapper B/T og vest', 'Natur, kyststi og friluft', 'Vei og trafikk'],
     thanks: 'Takk for henvendelsen', thanksText: 'Vi har mottatt den og svarer deg så snart vi kan.',
     // Tom: skjemaet lager en ferdig utfylt e-post i stedet. Sett f.eks. en Formspree-/Web3Forms-adresse for direkte innsending.
@@ -132,6 +132,17 @@ export default {
     mailTitle: 'Send henvendelsen', mailText: 'Henvendelsen er klar. Trykk knappen under for å sende den fra ditt eget e-postprogram, eller kopier teksten og send den til',
     phone: '', email: 'post@furefjellet.no', address: ['Furefjellet AS', 'Alver']
   },
+  // Avslutningsseksjonen nederst: eksempeltekst, byttes ut med endelig innhold
+  closing: [
+    ['Om utviklingen på Furefjellet', [
+      'Furefjellet på Frekhaug i Alver kommune er tenkt utviklet langsiktig og etappevis, slik at hvert nye tun får tid til å finne sin plass i landskapet før neste del bygges.',
+      'Kystfuruskogen, bergknausene og utsikten mot fjorden skal være ryggraden i stedet. Nye tunmiljøer legges inn mellom eksisterende vegetasjon, med korte stier mellom tunene og felles uterom der naboer naturlig møtes.'
+    ]],
+    ['Videre planprosess og medvirkning', [
+      'Områdeplanen behandles av Alver kommune, og hver etappe skal gjennom egen detaljering og byggesak. Fremdriften tilpasses kommunal behandling, infrastruktur og behovet i nærmiljøet.',
+      'Turstier gjennom området og forbindelsen til kyststien skal holdes åpne så langt det er mulig, også i anleggsperioder. Vi ønsker dialog med naboer, turgåere og lag og foreninger underveis – bruk gjerne skjemaet for innspill og spørsmål.'
+    ]]
+  ],
   disclaimer: '3D-modell og skisser er illustrasjoner. Endelig arkitektur, boligtyper og utforming er ikke fastlåst.',
 
   // ---------- Delområder (id = gruppe i 3D-modellen) ----------

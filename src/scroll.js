@@ -39,14 +39,7 @@ export function initScroll({ reduce, onChapter }) {
 
   secs.forEach(el => ScrollTrigger.create({ trigger: el, start: 'top 50%', end: 'bottom 50%', onToggle: s => { if (s.isActive) onChapter(el.dataset.chapter); } }));
 
-  // Bildestripen glir sidelengs (på mobil sveipes den i stedet)
-  const track = document.querySelector('.strip-track');
-  // Bildene har naturlig bredde: lengden på stripen er først kjent når alle er lastet
-  const imgs = [...track.querySelectorAll('img')]; imgs.forEach(i => { i.loading = 'eager'; });
-  Promise.all(imgs.map(i => i.decode().catch(() => {}))).then(() => ScrollTrigger.refresh());
-  gsap.matchMedia().add('(min-width: 861px)', () => {
-    gsap.fromTo(track, { x: 0 }, { x: () => -Math.max(0, track.scrollWidth - window.innerWidth), ease: 'none', scrollTrigger: { trigger: '#galleri', start: 'top 60%', end: 'bottom 55%', scrub: reduce ? true : 1, invalidateOnRefresh: true } });
-  });
+  // Galleriet er et vanlig rutenett (fast bildeformat), så ingen sidelengs animasjon trengs
   document.fonts?.ready.then(() => { buildPath(); ScrollTrigger.refresh(); });
   return () => ScrollTrigger.refresh();
 }
