@@ -1,5 +1,6 @@
 // Bygger hele siden som HTML fra src/data/project.js (kjøres av Vite ved dev og build).
 import p, { ILL } from './data/project.js';
+import { logoMark, LOGO_SUB } from './logo.js';
 
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 const lines = a => a.map(l => `<span class="ln"><span class="ln-i">${esc(l)}</span></span>`).join('');
@@ -25,7 +26,7 @@ export function page(has) {
   const c = p.contact, docs = p.development.docs.filter(d => has.has(d.src));
   return `
 <div id="loader" role="status" aria-label="Laster">
-  <div class="ld-inner"><p class="ld-title">${esc(p.name)}</p><p class="ld-sub">${esc(p.plan)}</p><div class="ld-line"><span></span></div></div>
+  <div class="ld-inner">${logoMark(true, 'ld-mark')}<p class="ld-title">${esc(p.name)}</p><p class="ld-sub">${esc(LOGO_SUB)}</p><div class="ld-line"><span></span></div></div>
 </div>
 <canvas id="scene" aria-hidden="true"></canvas>
 
@@ -36,7 +37,7 @@ export function page(has) {
 <p class="explore-hint" id="exploreHint">Dra for å rotere, scroll for å zoome, klikk et delområde</p>
 
 <header class="top">
-  <a class="brand" href="#oversikt" aria-label="${esc(p.name)}, til toppen"><span class="mark" aria-hidden="true"></span>${esc(p.name)}</a>
+  <a class="brand" href="#oversikt" aria-label="${esc(p.name)}, til toppen">${logoMark()}${esc(p.name)}</a>
   <nav class="tabs glass" aria-label="Kapitler">${ch.map(([id, t], i) => `<a href="#${id}" data-chapter="${id}"><i>0${i + 1}</i>${esc(t)}</a>`).join('')}</nav>
   <div class="top-right">
     <button type="button" class="sound glass" id="soundBtn" aria-pressed="false" aria-label="Lyd: Av" title="Lyd: Av">
@@ -138,7 +139,7 @@ export function page(has) {
 
 <footer class="footer">
   <div class="foot-grid">
-    <div><p class="foot-brand"><span class="mark" aria-hidden="true"></span>${esc(p.name)}</p><p class="dim">${esc(p.plan)}</p><p class="foot-about">Eksempeltekst: Furefjellet er et langsiktig stedsutviklingsprosjekt på Frekhaug i Alver, der nye tun skal bygges etappevis med kystfuruskogen og sjøen som ramme.</p></div>
+    <div><p class="foot-brand">${logoMark()}<span>${esc(p.name)}<small>${esc(LOGO_SUB)}</small></span></p><p class="dim">${esc(p.plan)}</p><p class="foot-about">Eksempeltekst: Furefjellet er et langsiktig stedsutviklingsprosjekt på Frekhaug i Alver, der nye tun skal bygges etappevis med kystfuruskogen og sjøen som ramme.</p></div>
     <nav aria-label="Hurtiglenker"><p class="foot-h">Hurtiglenker</p><ul>${[...ch, ['galleri', 'Steder og skisser'], ['kontakt', 'Innspill']].map(([id, t]) => `<li><a href="#${id}">${esc(t)}</a></li>`).join('')}</ul></nav>
     <div><p class="foot-h">Plandokumenter</p><ul>${docs.length ? docs.map(d => `<li><a href=".${d.src}" target="_blank" rel="noopener">${esc(d.title)}</a></li>`).join('') : '<li class="dim">Legges ut når de er klare</li>'}</ul></div>
     <div><p class="foot-h">Kontakt <span class="ex-tag">Eksempel</span></p><p>${c.address.map(esc).join('<br>')}<br>${c.phone ? `<a href="tel:${esc(c.phone.replace(/\s/g, ''))}">${esc(c.phone)}</a><br>` : ''}<a href="mailto:${esc(c.email)}">${esc(c.email)}</a></p><p class="dim foot-small">Kontaktinformasjonen er et eksempel og kan endres.</p></div>

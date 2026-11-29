@@ -41,13 +41,15 @@ html[data-mood=night] body::after{opacity:1}
 .glass{background:var(--glass);backdrop-filter:blur(16px) saturate(1.25);border:1px solid var(--line)}
 
 /* Preloader */
-#loader{position:fixed;inset:0;z-index:100;background:var(--slate);display:grid;place-items:center;transition:transform 1.1s var(--ease)}
+#loader{position:fixed;inset:0;z-index:100;background:#efe9dd;color:#22302a;display:grid;place-items:center;transition:transform 1.1s var(--ease)}
 #loader.done{transform:translateY(-100%)}
 .ld-inner{width:min(440px,76vw);text-align:center}
 .ld-title{font-family:var(--serif);font-size:clamp(46px,9vw,92px);line-height:1;letter-spacing:-.01em}
-.ld-sub{color:var(--dim);margin:12px 0 28px}
-.ld-line{height:1px;background:var(--line)}
-.ld-line span{display:block;height:100%;background:var(--copper);transform-origin:left;transform:scaleX(0)}
+.ld-mark{display:block;width:min(190px,44vw);height:auto;margin:0 auto 18px}
+.ld-title{font-weight:500!important}
+.ld-sub{color:#3c4a43;margin:12px 0 28px;font-size:13px;letter-spacing:.32em;text-transform:uppercase}
+.ld-line{height:1px;background:rgba(34,48,42,.18)}
+.ld-line span{display:block;height:100%;background:#b5653f;transform-origin:left;transform:scaleX(0)}
 
 /* Lerret */
 #scene{position:fixed;inset:0;width:100%;height:100%;z-index:2;pointer-events:none;display:block}
@@ -60,7 +62,8 @@ html[data-mood=night] .top{background:linear-gradient(to bottom,rgba(11,15,20,.9
 html.explore .top,html.detail .top{background:none}
 .js.loading .top{opacity:0}
 .brand{display:flex;align-items:center;gap:10px;text-decoration:none;font-family:var(--serif);font-size:26px;letter-spacing:-.01em}
-.mark{width:9px;height:9px;background:var(--copper);transform:rotate(45deg)}
+.logo-mark{display:block;flex:none;width:auto;height:1.05em;color:var(--cream)} /* «Hjem i terrasser», viewBox 480×355 */
+.brand .logo-mark{height:32px;margin-top:-8px}
 .tabs{display:flex;gap:2px;padding:4px}
 .tabs a{display:flex;gap:8px;align-items:baseline;padding:8px 16px;text-decoration:none;font-size:12.5px;color:var(--dim);transition:color .25s,background .25s}
 .tabs a i{font-style:normal;font-size:10px;color:var(--copper)}
@@ -405,7 +408,7 @@ html.explore .strip,html.detail .strip,html.explore .closing,html.detail .closin
 .closing textarea{resize:vertical;min-height:120px}
 ::placeholder{color:rgba(233,236,231,.38)}
 /* Footer i fire kolonner */
-.foot-grid .foot-brand{display:flex;align-items:center;gap:10px;font-family:var(--serif);font-size:34px;margin-bottom:8px}
+.foot-grid .foot-brand{display:flex;align-items:center;gap:14px;font-family:var(--serif);font-size:34px;margin-bottom:8px}
 .foot-grid .foot-about{margin-top:12px;color:var(--dim);max-width:34ch;line-height:1.55}
 .foot-grid .foot-h{font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);margin-bottom:12px}
 .foot-grid ul li{font-size:14px;padding:4px 0}
@@ -566,3 +569,6 @@ html.horizon-on .explore-hint{opacity:0}
 }
 
 @media (prefers-reduced-motion:reduce){.js .rv{visibility:visible}*{animation:none!important}}
+
+.foot-brand .logo-mark{height:54px}
+.foot-brand small{display:block;margin-top:6px;font-family:var(--sans,inherit);font-stretch:100%;font-size:10.5px;font-weight:500;letter-spacing:.28em;text-transform:uppercase;color:var(--dim)}
