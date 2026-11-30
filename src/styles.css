@@ -470,7 +470,7 @@ html.explore .strip,html.detail .strip,html.explore .closing,html.detail .closin
   .col .lead{margin-bottom:22px}
   .hero-coords{top:76px;left:var(--pad);right:auto}
   .hero-title{top:104px}
-  .hero-foot{bottom:84px;right:var(--pad);max-width:none}
+  .hero-foot{bottom:calc(146px + env(safe-area-inset-bottom));right:var(--pad);max-width:none} /* over ILL-merket, som står over menyen */
   .hero-lead{font-size:13px;padding:12px 14px}
   .scroll-cue{display:none}
   .prospect{left:0;right:0;top:auto;bottom:0;width:auto;max-width:none;height:54vh;border-left:0;border-right:0;transform:translateY(30px)}
@@ -493,7 +493,7 @@ html.explore .strip,html.detail .strip,html.explore .closing,html.detail .closin
   .sunbar,html.explore.detail .sunbar{left:50%;top:auto;bottom:calc(16px + env(safe-area-inset-bottom))}
   html.detail .sunbar{opacity:0;visibility:hidden}
   html.detail:has(.prospect.min) .sunbar{opacity:1;visibility:visible;bottom:76px}
-  .badge3d{left:var(--pad);right:var(--pad);max-width:none;top:auto;bottom:64px;font-size:10px}
+  .badge3d{left:var(--pad);right:var(--pad);max-width:none;top:auto;bottom:calc(84px + env(safe-area-inset-bottom));font-size:10px} /* menyen er ~74 px når fanene brytes i to linjer */
   html.explore .badge3d{bottom:72px}
   .badge3d span{display:none}
   .explore-hint,html.explore .explore-hint{bottom:164px;white-space:normal;width:84%;font-size:11px}
