@@ -14,7 +14,11 @@ export default {
   place: 'Frekhaug, Alver',
   meta: {
     title: 'Furefjellet – Områdeplan Dalstø – Mjåtveitstø',
-    description: 'Interaktiv presentasjon av områdeplanen for Dalstø – Mjåtveitstø på Frekhaug i Alver: 696,5 daa mellom fire fjorder og kystfuruskog, med inntil 800 boliger over tid.'
+    description: 'Interaktiv presentasjon av områdeplanen for Dalstø – Mjåtveitstø på Frekhaug i Alver: 696,5 daa mellom fire fjorder og kystfuruskog, med inntil 800 boliger over tid.',
+    // Delingskort (SMS, iMessage, Snapchat o.l.) krever full adresse
+    url: 'https://ungplusswebdesignub-del.github.io/Furefjellet/',
+    image: '/images/og-furefjellet.png',
+    imageAlt: 'Furefjellet – Dalstø · Mjåtveitstø. Utsikt over fjorden fra Furefjellet, med logo.'
   },
 
   // ---------- 3D ----------
@@ -57,7 +61,7 @@ export default {
     distances: [
       ['0 min', 'Kyststi, turveier, BMX-bane og planlagt gårdsbarnehage rett utenfor døren'],
       ['1,5 km', 'Gang- og sykkelvei til Frekhaug senter og hurtigbåtkai, med direktebåt til Bergen sentrum'],
-      ['4x / time', 'Bussavganger i rushtiden langs FV564, og trygg skolevei til Sagstad skule og ungdomsskole']
+      ['4× / time', 'Bussavganger i rushtiden langs FV564, og trygg skolevei til Sagstad skule og ungdomsskole']
     ],
     // etiketter i 3D-modellen (id = sted i scene.js)
     pois: [

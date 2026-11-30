@@ -13,12 +13,16 @@ export const frame = (img, has, cls = '') => has.has(img.src)
   : '';
 
 export function head(has) {
-  const hero = p.hero.image.src;
-  return `<title>${esc(p.meta.title)}</title>
-<meta name="description" content="${esc(p.meta.description)}">
+  const hero = p.hero.image.src, m = p.meta, img = m.url + m.image.replace(/^\//, '');
+  return `<title>${esc(m.title)}</title>
+<meta name="description" content="${esc(m.description)}">
+<link rel="canonical" href="${m.url}">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..800&display=swap" rel="stylesheet">
-<meta property="og:title" content="${esc(p.meta.title)}"><meta property="og:description" content="${esc(p.meta.description)}">${has.has(hero) ? `<meta property="og:image" content=".${hero}"><style>.no-webgl body{background:url(.${hero}) center/cover fixed #12232a}</style>` : ''}`;
+<meta property="og:type" content="website"><meta property="og:locale" content="nb_NO"><meta property="og:site_name" content="${esc(p.name)}">
+<meta property="og:url" content="${m.url}"><meta property="og:title" content="${esc(m.title)}"><meta property="og:description" content="${esc(m.description)}">
+<meta property="og:image" content="${img}"><meta property="og:image:type" content="image/png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="${esc(m.imageAlt)}">
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${esc(m.title)}"><meta name="twitter:description" content="${esc(m.description)}"><meta name="twitter:image" content="${img}"><meta name="twitter:image:alt" content="${esc(m.imageAlt)}">${has.has(hero) ? `<style>.no-webgl body{background:url(.${hero}) center/cover fixed #12232a}</style>` : ''}`;
 }
 
 export function page(has) {

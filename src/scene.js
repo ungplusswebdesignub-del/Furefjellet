@@ -963,10 +963,19 @@ async function main(renderer) {
     renderer.shadowMap.needsUpdate = shadowBusy > 0 && frames % 2 === 0; if (shadowBusy > 0) shadowBusy--;
     composer.render(dt);
     if (++frames === 3) signalReady();
-    requestAnimationFrame(frame);
+    raf = awake() ? requestAnimationFrame(frame) : 0;
   }
   if (import.meta.env.DEV) window.__f = { renderer, bloom, scene, renderPass, aoRT, zones, TU, terrain, water, hAt, cam: () => activeCam, composer, sun };
-  const begin = () => { last = performance.now(); requestAnimationFrame(frame); };
+  // Pause: lerretet er bare dekket når ingen gjennomsiktig kapittel er innenfor 250 px av skjermen (galleri/avslutning er ugjennomsiktige)
+  // eller fanen er skjult. 3D-modus og sidepanel tegner alltid, de skjuler avslutningen.
+  let raf = 0, started = false; const near = new Set();
+  const awake = () => frames < 3 || (!document.hidden && (near.size > 0 || explore || !!detailId));
+  const wake = () => { if (started && !raf && awake()) { last = performance.now(); raf = requestAnimationFrame(frame); } };
+  const io = new IntersectionObserver(es => { es.forEach(e => e.isIntersecting ? near.add(e.target) : near.delete(e.target)); wake(); }, { rootMargin: '250px 0px' });
+  document.querySelectorAll('main > .chapter').forEach(el => io.observe(el));
+  document.addEventListener('visibilitychange', wake);
+  window.addEventListener('explore', wake); window.addEventListener('detail', wake);
+  const begin = () => { started = true; wake(); };
 
   // ---------- Ekte modell (.glb) og HDR-himmel – brukes automatisk når filene ligger i public/models ----------
   const external = Promise.all([loadGLB(project.model.modelUrl), loadHDR(project.model.hdrDay, renderer), loadHDR(project.model.hdrNight, renderer)]).then(([gltf, d, n]) => {
