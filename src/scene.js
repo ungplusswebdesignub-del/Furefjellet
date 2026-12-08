@@ -239,6 +239,8 @@ async function main(renderer) {
     glass: std(warm.color, warm.roughness, { metalness: warm.metalness }), glassLit: std(warm.color, warm.roughness, { metalness: warm.metalness, emissive: 0xffbd73, emissiveIntensity: 0 }),
     paving: std(0xaaa599, 0.95, { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), lawn: std(0x87947c, 1, { polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }),
     context: std(0x26353c, 0.9), deck: std(0x9c8a70, 0.85),
+    greyWood: std(0xb3aa9a, 0.86), darkWood: std(0x4a4540, 0.88), sand: std(0xe2d3ad, 1, { polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
+    sedum: std(0x7f8c5c, 1), tarmac: std(0x5d6264, 0.92, { polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
     future: std(0xffffff, 0.6, { transparent: true, opacity: 0.14, depthWrite: false }), path: std(0xb7a58a, 1),
     lamp: new THREE.MeshStandardMaterial({ color: 0x4a4e50, emissive: 0xffbd73, emissiveIntensity: 0, roughness: 0.5 })
   };
@@ -252,7 +254,7 @@ async function main(renderer) {
   const ROADS = [ // [bredde, punkter]
     [0.36, [[1938, 4], [1928, 60], [1908, 200], [1893, 320], [1880, 430], [1868, 555], [1848, 620], [1823, 720], [1816, 820], [1823, 920], [1848, 1000], [1873, 1100], [1908, 1190], [1960, 1262], [2040, 1310]]], // FV564
     [0.3, [[1868, 555], [1748, 520], [1628, 480], [1558, 425], [1478, 362], [1398, 340], [1338, 362], [1300, 405], [1250, 490], [1190, 600], [1150, 710], [1115, 800], [1080, 900], [1040, 980], [990, 1070], [920, 1120], [840, 1135], [770, 1120], [700, 1090], [680, 1068]]], // hovedveien: B4, B3
-    [0.22, [[1628, 480], [1578, 560], [1538, 640], [1498, 730], [1448, 800], [1414, 868], [1380, 925]]], // BH
+    [0.22, [[1628, 480], [1578, 560], [1538, 640], [1498, 730], [1448, 800], [1428, 844]]], // BH: ned til parkeringen (+28,0)
     [0.22, [[1848, 990], [1760, 1000], [1690, 1042], [1615, 1042], [1565, 1008], [1498, 968], [1470, 1010], [1482, 1095], [1520, 1180]]], // B1
     [0.2, [[1150, 710], [1092, 694], [1040, 642], [1010, 560], [970, 480], [940, 400]]], // B3 nord og B/T
     [0.2, [[1050, 978], [1000, 970], [958, 940], [910, 920], [868, 888], [820, 855], [785, 845]]], // B3 sør
@@ -261,7 +263,7 @@ async function main(renderer) {
   ];
   const PATHS = [
     [[232, 760], [292, 812], [312, 930], [372, 1032], [396, 1130], [500, 1222], [602, 1320], [692, 1432], [792, 1528], [902, 1588], [1012, 1600], [1130, 1640], [1230, 1700]], // kyststien
-    [[680, 1068], [610, 1130], [560, 1215], [500, 1222]], [[1380, 925], [1330, 1040], [1230, 1130], [1160, 1050]]
+    [[680, 1068], [610, 1130], [560, 1215], [500, 1222]], [[1428, 844], [1380, 925], [1330, 1040], [1230, 1130], [1160, 1050]] // gangveg langs barnehagen mot B2
   ];
   const RB = pxW([1868, 555]), RBR = 0.52; // ny rundkjøring ved Mjåtveitmarka
   const RBY = Math.max(...Array.from({ length: 25 }, (_, i) => { const a = i / 24 * 6.2832, r = i % 2 ? RBR + 0.15 : RBR * 0.5; return groundY(RB[0] + Math.cos(a) * r, RB[1] + Math.sin(a) * r); }), WL) + 0.05;
@@ -282,7 +284,7 @@ async function main(renderer) {
     const ys = hi.map((_, i) => win(hi, i, w => w.reduce((s, v) => s + v, 0) / w.length) + lift);
     const pos = [], u = [], idx = [], line = [];
     S4.forEach((s, i) => {
-      let y = ys[i];
+      let y = Math.min(ys[i], s.raw + 0.08); // glattet, men aldri en bro over en skråning (maks ca. 1,8 m over bakken)
       if (flat === null) y = lerp(y, Math.max(RBY, s.raw + lift), 1 - smoothstep(Math.hypot(s.x - RB[0], s.z - RB[1]), RBR, RBR + 1.1)); else y = flat;
       line.push(new THREE.Vector3(s.x, y, s.z)); stamp(s.x, s.z, width / 2 + 0.05);
       [[1, -0.12, 2], [1, 0, 1], [-1, 0, -1], [-1, -0.12, -2]].forEach(([k, dy, uu]) => { pos.push(s.x + s.nx * k, y + dy, s.z + s.nz * k); u.push(uu); });
@@ -353,8 +355,8 @@ async function main(renderer) {
   }
   // Ett hus: grunnmur helt ned i skråningen, vegger, inntrukne vindusbånd (ramme over og under), tak med utstikk
   function house(K, cx, cz, rot, o) {
-    const { L, D, H, roof = 'saltak', wall = M.timber, pitch = 32, floors = Math.max(1, Math.round(H / (3 * m2))), lit = 0.45, ov = 0.7 * m2, balcony = false, setback = false, base = M.plinth, cap = M.roof, glazed = true } = o;
-    const [lo, hi] = groundSpan(cx, cz, rot, L + 0.5 * m2, D + 0.5 * m2), y0 = hi + 0.5 * m2, bot = lo - 2.4 * m2, P = (lx, ly, lz) => { const [x, z] = loc(cx, cz, rot, lx, lz); return [x, ly, z]; };
+    const { L, D, H, roof = 'saltak', wall = M.timber, pitch = 32, floors = Math.max(1, Math.round(H / (3 * m2))), lit = 0.45, ov = 0.7 * m2, balcony = false, setback = false, base = M.plinth, cap = M.roof, roofTop = base, glazed = true } = o;
+    const [lo, hi] = groundSpan(cx, cz, rot, L + 0.5 * m2, D + 0.5 * m2), y0 = o.y0 ?? hi + 0.5 * m2, bot = lo - 2.4 * m2, P = (lx, ly, lz) => { const [x, z] = loc(cx, cz, rot, lx, lz); return [x, ly, z]; };
     footprints.push([cx, cz, Math.max(L, D) * 0.5 + 0.1]);
     box(K, base, L + 0.35 * m2, y0 - bot, D + 0.35 * m2, cx, (y0 + bot) / 2, cz, rot);
     const bodyH = setback ? H - 3 * m2 : H, bandF = setback ? floors - 1 : floors;
@@ -384,7 +386,7 @@ async function main(renderer) {
     } else {
       const crown = (w, d, x, y, z) => { // stram gesims med nedfelt takflate
         box(K, cap, w + 0.5 * m2, 0.22 * m2, d + 0.5 * m2, x, y + 0.11 * m2, z, rot);
-        box(K, base, w - 0.8 * m2, 0.16 * m2, d - 0.8 * m2, x, y + 0.28 * m2, z, rot);
+        box(K, roofTop, w - 0.8 * m2, 0.16 * m2, d - 0.8 * m2, x, y + 0.28 * m2, z, rot);
       };
       crown(L, D, cx, top, cz);
       if (setback) { // inntrukket toppetasje med egen gesims og takterrasse foran
@@ -429,16 +431,80 @@ async function main(renderer) {
     for (const [row, off] of [[0, 0], [1, -up]]) rowAlong(K, ...loc(x, z, s, row * 7 * m2, off), s, n, 15.5 * m2, (px, pz, i) => placed(K, px, pz, s, { L: 11.5 * m2, D: 8.5 * m2, H: 5.8 * m2, wall: walls[(i + row) % 3], pitch: 33 }));
     lamps.push(loc(x, z, s, 0, -up / 2));
   });
-  // Trinn 2 – gårds- og friluftsbarnehage: lave trebygg med pulttak rundt et overbygd tun
-  zone('BH', [[292320, 6714342]], (K, x0, z0, _, s) => {
-    const [x, z] = clearOfRoad(x0, z0, s, 38 * m2, 30 * m2);
-    plate(K, M.paving, x, z, s, 30 * m2, 22 * m2);
-    [[0, -15, 0, 24], [0, 15, Math.PI, 24], [-17, 0, Math.PI / 2, 18], [17, 0, -Math.PI / 2, 14]].forEach(([lx, lz, r, L]) => { const [px, pz] = loc(x, z, s, lx * m2, lz * m2); house(K, px, pz, s + r, { L: L * m2, D: 9 * m2, H: 3.8 * m2, roof: 'pult', wall: M.timber, lit: 0.5 }); });
-    const [, hy] = groundSpan(x, z, s, 14 * m2, 7 * m2), top = hy + 3.6 * m2; // overbygd tun på slanke stolper
-    box(K, M.roof, 15 * m2, 0.3 * m2, 8 * m2, x, top, z, s);
-    for (const [a, b] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) { const [px, pz] = loc(x, z, s, a * 6.8 * m2, b * 3.5 * m2), gy = groundY(px, pz) - 0.05; box(K, M.deck, 0.35 * m2, top - gy, 0.35 * m2, px, (top + gy) / 2, pz, s); }
-    placed(K, ...loc(x, z, s, 32 * m2, 6 * m2), s, { L: 12 * m2, D: 8 * m2, H: 3.6 * m2, wall: M.timber, pitch: 38, lit: 0.2 }); // låve til gårdsdriften
-    lamps.push([x, z]);
+  // Trinn 2 – Drømmehagen gårds- og friluftsbarnehage. Fotavtrykk og byggehøyder (k+) fra illustrasjonsplan barnehage 07.03.2023 (1:500),
+  // georeferert mot BH-flaten i SOSI-plankartet. Tomten er flat i to nivåer (se scripts/build-terrain.mjs): byggene står på bakken under seg.
+  const BH_BUILD = [ // [Ø, N, lengde langs 113°, bredde langs gata (23°), k+ (takhøyde moh.), kledning]
+    [292332.2, 6714356.2, 24, 7.7, 30.2, 'g'], [292321.4, 6714355.3, 6.6, 2.9, 32.2, 'd'], [292320, 6714352.2, 6.6, 3.5, 30.8, 'g'], [292318.6, 6714346.6, 6.6, 8.1, 30.1, 'g'],
+    [292335.8, 6714342.5, 16.5, 7, 33.5, 'd'], [292317.2, 6714339.8, 7.4, 5.7, 30.4, 'g'], [292311.8, 6714334.3, 7.5, 9.1, 30.1, 'g'], [292326, 6714332.6, 9.5, 11.8, 33.2, 'd'],
+    [292345.5, 6714335.6, 7.2, 6.7, 33.1, 'd'], [292341.9, 6714324.7, 7.1, 16.5, 33.7, 'd'], [292306.1, 6714328.7, 3.3, 6, 32.2, 'd'], [292309.6, 6714327.2, 4.1, 6, 30.2, 'g'],
+    [292319.3, 6714321.6, 11.3, 7.5, 27.7, 't'], [292304, 6714319.9, 7.5, 7.8, 27.1, 't'], [292326.3, 6714318.6, 3.4, 7.5, 29.4, 'g'], [292313.5, 6714316.8, 7.5, 6.2, 27.1, 't'],
+    [292300.8, 6714315.3, 6.6, 3.5, 27.8, 't'], [292311.3, 6714309.5, 7.2, 9.1, 27.1, 't'], [292299.4, 6714312.2, 6.6, 2.9, 29.2, 'g'], [292298.5, 6714308, 7.4, 5.9, 27.1, 't'],
+    [292296.2, 6714300.8, 7.5, 9.4, 27.1, 't'], [292307.7, 6714303, 3.6, 6, 27.7, 't'], [292311.2, 6714301.5, 3.6, 6, 29.1, 'g'], [292329.5, 6714349.5, 6.5, 9, 30.1, 'g'],
+    [292291.3, 6714294.7, 7.5, 6, 30.2, 'stilt']];
+  const BH_POLY = [[292318.9, 6714371.5], [292311.5, 6714353.5], [292299.8, 6714330.8], [292289.1, 6714311.2], [292275.7, 6714290.8], [292270.9, 6714282.8], [292289.4, 6714275.7], [292301.3, 6714273.1], [292313.5, 6714274.5],
+    [292324.5, 6714277.5], [292329.8, 6714281.6], [292332.2, 6714285.8], [292359.5, 6714331.8], [292367.2, 6714344.8], [292367.5, 6714348], [292356.9, 6714354.3], [292329.1, 6714366.9]]; // SOSI 17018 Alt. 2, flate BH
+  const BH_PARK = [[292319.7, 6714390.9], [292379.1, 6714364.5], [292373.3, 6714347.6], [292319, 6714373.2]];
+  const inPoly = (P, e, n) => { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) if ((P[i][1] > n) !== (P[j][1] > n) && e < (P[j][0] - P[i][0]) * (n - P[i][1]) / (P[j][1] - P[i][1]) + P[i][0]) c = !c; return c; };
+  // flate som følger terrenget (også trappetrinnet mellom nivåene): rutenett på 1,5 m innenfor et polygon i UTM
+  function groundPoly(K, mat, poly, lift = 0.02, cell = 1.5) {
+    const es = poly.map(p => p[0]), ns = poly.map(p => p[1]), pos = [], V = (e, n) => { const [x, z] = toW(e, n); pos.push(x, Math.max(groundY(x, z), WL) + lift, z); };
+    for (let e = Math.min(...es); e < Math.max(...es); e += cell) for (let n = Math.min(...ns); n < Math.max(...ns); n += cell) {
+      if (!inPoly(poly, e + cell / 2, n + cell / 2)) continue;
+      V(e, n); V(e + cell, n); V(e + cell, n + cell); V(e, n); V(e + cell, n + cell); V(e, n + cell); // mot klokka sett ovenfra (z = sør)
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.computeVertexNormals(); addPart(K, mat, g);
+  }
+  zone('BH', [[292320, 6714330]], K => {
+    const rot = -23 * Math.PI / 180, CLAD = { t: M.timber, g: M.greyWood, d: M.darkWood };
+    groundPoly(K, M.lawn, BH_POLY, 0.016); groundPoly(K, M.tarmac, BH_PARK, 0.02);
+    // parkering (38 plasser): oppstillingsstriper
+    { const [a, b, c, d] = BH_PARK.map(([e, n]) => toW(e, n)), y = groundY(...toW(292348, 6714372)) + 0.026;
+      for (let i = 1; i < 16; i++) { // to rader med plasser langs langsidene, oppmerket på tvers
+        const t = i / 16, top = [lerp(a[0], b[0], t), lerp(a[1], b[1], t)], bot = [lerp(d[0], c[0], t), lerp(d[1], c[1], t)], vx = bot[0] - top[0], vz = bot[1] - top[1], r = Math.atan2(vx, vz), l = Math.hypot(vx, vz) * 0.3;
+        box(K, M.lime, 0.012, 0.004, l, top[0] + vx * 0.15, y, top[1] + vz * 0.15, r); box(K, M.lime, 0.012, 0.004, l, bot[0] - vx * 0.15, y, bot[1] - vz * 0.15, r);
+      } }
+    // byggene: tre i tre nyanser (gyllen, gråpatinert og mørkbeiset), flate tak, store vindusfelt
+    for (const [e, n, L, D, k, c] of BH_BUILD) {
+      const [x, z] = toW(e, n), hm = Math.max(23.9, hAt(x, z)), H = Math.max(2.8, k - hm) * m2;
+      // gulv på bakken midt under bygget (bygg over trappetrinnet får synlig sokkel mot nedre nivå, slik snittene viser)
+      if (c !== 'stilt') { house(K, x, z, rot, { L: L * m2, D: D * m2, H, roof: 'flat', wall: CLAD[c], lit: 0.55, roofTop: M.sedum, y0: groundY(x, z) + 0.2 * m2, floors: Math.min(2, Math.max(1, Math.round(H / (3.2 * m2)))) }); continue; }
+      // utkraget klasserom på søyler (illustrasjonen 2026), med åpent, overbygd lekeområde under
+      const [lo, hi] = groundSpan(x, z, rot, L * m2, D * m2), y1 = hi + 3 * m2, P = (lx, ly, lz) => { const [a, b] = loc(x, z, rot, lx, lz); return [a, ly, b]; };
+      box(K, M.darkWood, L * m2, H - 3 * m2, D * m2, x, y1 + (H - 3 * m2) / 2, z, rot);
+      for (const sgn of [-1, 1]) windows(K, P, rot, y1 + 1.6 * m2, L * 0.86 * m2, sgn * (D / 2 + 0.01) * m2, 0.7);
+      box(K, M.roof, (L + 0.4) * m2, 0.22 * m2, (D + 0.4) * m2, x, y1 + H - 3 * m2 + 0.11 * m2, z, rot);
+      for (const [a, b] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) { const [px, , pz] = P(a * (L / 2 - 0.4) * m2, 0, b * (D / 2 - 0.4) * m2), gy = groundY(px, pz) - 0.05; box(K, M.timber, 0.3 * m2, y1 - gy, 0.3 * m2, px, (y1 + gy) / 2, pz, rot); }
+      footprints.push([x, z, Math.max(L, D) * m2 * 0.5 + 0.1]);
+    }
+    // den overbygde gata: belegg, trapp i gata og pergola av limtredragere (illustrasjon 2018)
+    const [s0x, s0z] = toW(292303.9, 6714307), [s1x, s1z] = toW(292327.7, 6714352.3), sLen = Math.hypot(s1x - s0x, s1z - s0z), sRot = Math.atan2(s1z - s0z, s1x - s0x), sw = 3.6 * m2;
+    const SP = (t, o) => [lerp(s0x, s1x, t) + Math.sin(sRot) * o, lerp(s0z, s1z, t) - Math.cos(sRot) * o];
+    plate(K, M.paving, (s0x + s1x) / 2, (s0z + s1z) / 2, -sRot, sLen, sw);
+    for (let t = 0.02; t <= 0.99; t += 2.4 * m2 / sLen) {
+      const [cx, cz] = SP(t, 0), gy = Math.max(groundY(...SP(t, -sw / 2)), groundY(...SP(t, sw / 2))), top = gy + 3.4 * m2;
+      box(K, M.timber, 0.28 * m2, 0.45 * m2, sw + 1.2 * m2, cx, top, cz, -sRot); // dragere på tvers av gata
+      if (Math.round(t * sLen / (2.4 * m2)) % 2 === 0) for (const sd of [-1, 1]) { const [px, pz] = SP(t, sd * (sw / 2 + 0.3 * m2)), py = groundY(px, pz) - 0.05; box(K, M.timber, 0.25 * m2, top - py, 0.25 * m2, px, (top + py) / 2, pz, -sRot); }
+    }
+    // lekeplass på nedre nivå: sandkasse, klatrehytte i stokker (illustrasjonen 2026), huske og lekehytte
+    const play = ([e, n], f) => { const [x, z] = toW(e, n); f(x, z, groundY(x, z)); footprints.push([x, z, 0.15]); };
+    play([292301.2, 6714281.9], (x, z, y) => { box(K, M.deck, 3.4 * m2, 0.3 * m2, 3.4 * m2, x, y + 0.15 * m2, z, rot); box(K, M.sand, 3 * m2, 0.32 * m2, 3 * m2, x, y + 0.18 * m2, z, rot); });
+    play([292312.7, 6714286.4], (x, z, y) => { const L = 3.2 * m2, ht = 2.6 * m2, sl = Math.hypot(ht, 1.6 * m2), a = Math.atan2(ht, 1.6 * m2); for (const sd of [-1, 1]) { const [px, pz] = loc(x, z, rot, 0, sd * 0.8 * m2); box(K, M.timber, L, 0.18 * m2, sl, px, y + ht / 2, pz, rot, sd * (Math.PI / 2 - a)); } });
+    play([292326.3, 6714299.1], (x, z, y) => { for (const sd of [-1, 1]) { const [px, pz] = loc(x, z, rot, sd * 1.6 * m2, 0); box(K, M.darkWood, 0.16 * m2, 2.4 * m2, 1.4 * m2, px, y + 1.2 * m2, pz, rot); } box(K, M.darkWood, 3.4 * m2, 0.16 * m2, 0.16 * m2, x, y + 2.4 * m2, z, rot); });
+    play([292326.3, 6714305.9], (x, z, y) => house(K, x, z, rot, { L: 2.4 * m2, D: 2 * m2, H: 1.6 * m2, wall: M.timber, pitch: 40, lit: 0, glazed: false, ov: 0.25 * m2 }));
+    // lavt gjerde i tre rundt uteområdet (ikke langs parkeringen)
+    for (let i = 0; i < BH_POLY.length - 2; i++) {
+      const [ax, az] = toW(...BH_POLY[i]), [bx, bz] = toW(...BH_POLY[i + 1]), len = Math.hypot(bx - ax, bz - az), r = Math.atan2(az - bz, bx - ax), n = Math.max(1, Math.round(len / 0.14));
+      for (let j = 0; j <= n; j++) { const px = lerp(ax, bx, j / n), pz = lerp(az, bz, j / n), py = groundY(px, pz); box(K, M.deck, 0.012, 1.2 * m2, 0.012, px, py + 0.6 * m2, pz); }
+      const ya = groundY(ax, az) + 1.05 * m2, yb = groundY(bx, bz) + 1.05 * m2; box(K, M.deck, len, 0.012, 0.01, (ax + bx) / 2, (ya + yb) / 2, (az + bz) / 2, r, 0);
+    }
+    // hentesone fra parkeringen langs hovedinngangen
+    { const pts = [[292331.6, 6714364.5], [292347.2, 6714357.7], [292350.9, 6714352.2], [292350.4, 6714345.8], [292346.3, 6714343]].map(([e, n]) => toW(e, n));
+      const r = ribbon(pts, 0.14, { lift: 0.03 }); addPart(K, trail, r.g); }
+    // trær holdes unna tomten; noen løvtrær langs kanten som på planen
+    for (let i = 0; i < BH_POLY.length; i++) { const [x, z] = toW(...BH_POLY[i]); footprints.push([x, z, 0.12]); }
+    for (let e = 292272; e < 292370; e += 6) for (let n = 6714274; n < 6714392; n += 6) if (inPoly(BH_POLY, e, n) || inPoly(BH_PARK, e, n)) footprints.push([...toW(e, n), 0.14]);
+    [[292290, 6714282], [292279, 6714291], [292296, 6714326], [292302, 6714342], [292352, 6714326], [292340, 6714302], [292330, 6714287], [292318, 6714279], [292358, 6714340], [292306, 6714296]].forEach(([e, n]) => parkTrees.push(toW(e, n)));
+    [[0.35, 0], [0.65, 0], [0.5, 1.2]].forEach(([t]) => lamps.push(SP(t, 0)));
   });
   // Trinn 3 – B4: stramme funkisvolumer med gesims og småhus rundt torvhuset i tørrlødd stein
   zone('B4', [[292207, 6714457, 'f'], [292250, 6714552, 's'], [292308, 6714555, 's'], [292262, 6714438, 'f'], [292291, 6714466, 's'], [292293, 6714536, 'f']], (K, x, z, k, s) => {

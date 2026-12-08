@@ -99,6 +99,53 @@ for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
 }
 for (let pass = 0; pass < 6; pass++) for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) { const i = y * W + x; if (!known(i)) heights[i] = Math.max(0.6, (heights[i] * 4 + heights[i - 1] + heights[i + 1] + heights[i - W] + heights[i + W]) / 8); }
 
+// ---------- 3b. Barnehagetomten (BH) og dalbunnen ned mot Mjåtveitstø ----------
+// IDW-estimatet over la barnehagen i en lukket skål: byggehøydene i nabofeltene (k−7) dannet en rygg på 35–40 moh. tvers over dalen sør for tomten.
+// Tegningene viser noe annet (illustrasjonsplan barnehage 07.03.2023 og snitt A–D 06.11.2018): flat tomt i to nivåer, ca. +23,9 i sør og +26,9 i nord
+// (3 m trapp i den overbygde gata), parkering på +28,0, og dalbunnen fortsetter ned til elvedalen der laserdataene tar over (+12 ved N 6714110).
+// Endrer bare estimerte piksler; målt terreng og sjø står urørt.
+const sstep = t => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+const BH_POLY = [[292318.9, 6714371.5], [292311.5, 6714353.5], [292299.8, 6714330.8], [292289.1, 6714311.2], [292275.7, 6714290.8], [292270.9, 6714282.8], [292289.4, 6714275.7], [292301.3, 6714273.1], [292313.5, 6714274.5],
+  [292324.5, 6714277.5], [292329.8, 6714281.6], [292332.2, 6714285.8], [292359.5, 6714331.8], [292367.2, 6714344.8], [292367.5, 6714348], [292356.9, 6714354.3], [292329.1, 6714366.9]]; // SOSI 17018 Alt. 2, flate BH (4,93 daa)
+const BH_PARK = [[292319.7, 6714390.9], [292379.1, 6714364.5], [292373.3, 6714347.6], [292319, 6714373.2]]; // parkering +28,0 (illustrasjonsplanen)
+const VALLEY = [[292220, 6714110, 12], [292236, 6714172, 16.6], [292254, 6714232, 20.6], [292272, 6714284, 23.9]]; // dalbunn: målt elvedal -> nedre platå
+// Nivå i gatas ramme (q langs den overbygde gata, retning 23°; p på tvers mot sørøst). Trappen i gata ligger ved q 33–36 (snitt B-B);
+// på sørøstsiden står k+33,2 og k+33,7 på nedre nivå, så trinnet der ligger lenger nord (q 44–47, snitt C-C).
+const bhLevel = (e, n) => {
+  const de = e - 292302.6, dn = n - 6714303.2, q = 0.3907 * de + 0.9205 * dn, p = 0.9205 * de - 0.3907 * dn;
+  return 23.9 + 3 * Math.min(sstep((q - 33) / 3.5), Math.max(sstep((q - 44) / 3), 1 - sstep((p - 4) / 3)));
+};
+const inPoly = (P, e, n) => { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) if ((P[i][1] > n) !== (P[j][1] > n) && e < (P[j][0] - P[i][0]) * (n - P[i][1]) / (P[j][1] - P[i][1]) + P[i][0]) c = !c; return c; };
+const nearest = (P, e, n, closed = true) => { // nærmeste punkt på polygonkanten/linjen: [avstand, e, n, segment, t]
+  let best = [Infinity]; for (let i = 0; i < P.length - (closed ? 0 : 1); i++) {
+    const [a, b] = [P[i], P[(i + 1) % P.length]], dx = b[0] - a[0], dy = b[1] - a[1], t = Math.max(0, Math.min(1, ((e - a[0]) * dx + (n - a[1]) * dy) / (dx * dx + dy * dy)));
+    const pe = a[0] + dx * t, pn = a[1] + dy * t, d = Math.hypot(e - pe, n - pn); if (d < best[0]) best = [d, pe, pn, i, t];
+  } return best;
+};
+let bhChanged = 0;
+for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+  const i = y * W + x; if (known(i)) continue;
+  const e = AREA.e0 + (x + 0.5) * RES, n = AREA.n0 + AREA.size - (y + 0.5) * RES, h0 = heights[i];
+  // dalbunnen: senk (aldri hev) til en jevn bunn ca. 20 m bred med sider på ca. 1:2,4
+  const [dv, , , seg, t] = nearest(VALLEY, e, n, false);
+  if (dv < 80) { const hv = VALLEY[seg][2] + (VALLEY[seg + 1][2] - VALLEY[seg][2]) * t + Math.max(0, dv - 10) * 0.42; heights[i] -= (1 - sstep((dv - 35) / 40)) * Math.max(0, heights[i] - hv); }
+  // tomt og parkering: helt flate; overgang til terrenget over 12 m
+  let level;
+  if (inPoly(BH_POLY, e, n)) level = bhLevel(e, n); else if (inPoly(BH_PARK, e, n)) level = 28;
+  if (level !== undefined) heights[i] = level;
+  else {
+    const a = nearest(BH_POLY, e, n), b = nearest(BH_PARK, e, n), [d, pe, pn] = a[0] <= b[0] ? a : b;
+    if (d < 12) heights[i] += ((a[0] <= b[0] ? bhLevel(pe, pn) : 28) - heights[i]) * (1 - sstep(d / 12)); // bratt dalside / bergvegg som i snitt C-C; B1 på hylla over står urørt
+  }
+  if (Math.abs(heights[i] - h0) > 0.05) bhChanged++;
+}
+// selvsjekk: tomten er flat i begge nivåer og ingen skål mot sør
+{ const at = (e, n) => heights[Math.floor((AREA.n0 + AREA.size - n) / RES) * W + Math.floor((e - AREA.e0) / RES)];
+  const chk = [[at(292300, 6714290), 23.9], [at(292335, 6714345), 26.9], [at(292345, 6714372), 28]];
+  if (chk.some(([v, w]) => Math.abs(v - w) > 0.05)) throw new Error('BH-platå feil: ' + JSON.stringify(chk));
+  let prev = Infinity; for (const [e, n] of [[292272, 6714284], [292254, 6714232], [292236, 6714172], [292222, 6714120]]) { const v = at(e, n); if (v > prev + 0.3) throw new Error('dalbunnen stiger mot sjøen ved ' + e + ',' + n); prev = v; }
+  console.log(`BH-platå +23,9 / +26,9, parkering +28,0, dalbunn ned mot sjøen; ${bhChanged} piksler justert`); }
+
 // ---------- Skriv ----------
 let min = Infinity, max = -Infinity, maxAt = 0;
 heights.forEach((v, i) => { if (!Number.isFinite(v)) throw new Error('hull igjen i piksel ' + i); if (v < min) min = v; if (v > max) { max = v; maxAt = i; } });
