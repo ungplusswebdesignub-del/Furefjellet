@@ -356,9 +356,10 @@ async function main(renderer) {
     return false;
   };
   // flytt en husgruppe ut av veibanen: nærmeste ledige plass på tvers av eller langs koten
-  function clearOfRoad(x, z, rot, L, D) {
-    if (!onRoad(x, z, rot, L, D)) return [x, z];
-    for (let d = 0.12; d < 1.6; d += 0.12) for (const [a, b] of [[0, d], [0, -d], [d, 0], [-d, 0], [d, d], [-d, -d], [d, -d], [-d, d]]) { const p = loc(x, z, rot, a, b); if (!onRoad(...p, rot, L, D)) return p; }
+  function clearOfRoad(x, z, rot, L, D, max = 1.6, pad = 1.5 * m2) {
+    if (!onRoad(x, z, rot, L, D, pad)) return [x, z];
+    const st = Math.min(0.12, max / 6);
+    for (let d = st; d <= max + 1e-6; d += st) for (const [a, b] of [[0, d], [0, -d], [d, 0], [-d, 0], [d, d], [-d, -d], [d, -d], [-d, d]]) { const p = loc(x, z, rot, a, b); if (!onRoad(...p, rot, L, D, pad)) return p; }
     return [x, z];
   }
   // vindusfelter på én fasade: mørkt glass delt i felter, ca. 45 % på eget materiale som tennes om kvelden
@@ -399,6 +400,9 @@ async function main(renderer) {
       const q = 10 * Math.PI / 180, rise = D * Math.tan(q), t = 0.3 * m2;
       put(K, wall, prism([[-D / 2, 0], [D / 2, 0], [D / 2, rise]]), cx, top, cz, rot);
       const [x, y, z] = P(0, top + rise / 2 + t / 2, 0); box(K, cap, L + 2 * ov, t, (D + 2 * ov) / Math.cos(q), x, y, z, rot, -q);
+    } else if (roof === 'valm') { // pyramideformet valmtak, som på de nesten kvadratiske leilighetsbyggene i B3
+      const rh = Math.min(L, D) / 2 * Math.tan(pitch * Math.PI / 180);
+      put(K, cap, new THREE.ConeGeometry(Math.SQRT1_2, 1, 4, 1).rotateY(Math.PI / 4).scale(L + 2 * ov, rh, D + 2 * ov), cx, top + rh / 2, cz, rot);
     } else {
       const crown = (w, d, x, y, z) => { // stram gesims med nedfelt takflate
         box(K, cap, w + 0.5 * m2, 0.22 * m2, d + 0.5 * m2, x, y + 0.11 * m2, z, rot);
@@ -423,8 +427,6 @@ async function main(renderer) {
     g.computeVertexNormals(); addPart(K, mat, g);
     footprints.push([cx, cz, Math.min(L, D) * 0.55]);
   }
-  // husrekke langs koten: n hus, sentrert i (x, z)
-  function rowAlong(K, x, z, rot, n, gap, make) { for (let i = 0; i < n; i++) { const o = (i - (n - 1) / 2) * gap, [px, pz] = loc(x, z, rot, o, 0); make(px, pz, i); } }
   const lamps = [], parkTrees = [];
 
   // ---------- Delfeltene i områdeplanen ----------
@@ -432,14 +434,12 @@ async function main(renderer) {
   const zones = {};
   function zone(id, sites, build) {
     const g = new THREE.Group(); g.userData.zone = id; world.add(g); const K = kit();
-    sites.forEach(([e, n, kind]) => { const [x, z] = toW(e, n); build(K, x, z, kind, slopeAz(x, z)); });
+    sites.forEach((r, i) => { const [x, z] = toW(r[0], r[1]); build(K, x, z, r[2], slopeAz(x, z), r, i); });
     bake(K, g, id !== 'BT');
     const bx = new THREE.Box3().setFromObject(g), ctr = bx.getCenter(new THREE.Vector3()), size = bx.getSize(new THREE.Vector3());
     zones[id] = { g, ctr, r: Math.max(size.x, size.z) * 0.6 + 0.4, top: new THREE.Vector3(ctr.x, bx.max.y + 0.6, ctr.z), mats: [] };
   }
   const walls = [M.timber, M.lime, M.timber];
-  // et hus som flyttes unna veien om nødvendig
-  const placed = (K, x, z, rot, o) => house(K, ...clearOfRoad(x, z, rot, o.L, o.D), rot, o);
   const BH_POLY = [[292318.9, 6714371.5], [292311.5, 6714353.5], [292299.8, 6714330.8], [292289.1, 6714311.2], [292275.7, 6714290.8], [292270.9, 6714282.8], [292289.4, 6714275.7], [292301.3, 6714273.1], [292313.5, 6714274.5],
     [292324.5, 6714277.5], [292329.8, 6714281.6], [292332.2, 6714285.8], [292359.5, 6714331.8], [292367.2, 6714344.8], [292367.5, 6714348], [292356.9, 6714354.3], [292329.1, 6714366.9]]; // SOSI 17018 Alt. 2, flate BH
   const BH_PARK = [[292319.7, 6714390.9], [292379.1, 6714364.5], [292373.3, 6714347.6], [292319, 6714373.2]];
@@ -447,14 +447,66 @@ async function main(renderer) {
   // Barnehagetomten og en sone på 5 m rundt den (plankartets gangveger GG01/GS01 og skråningen) holdes fri for boligene
   for (let e = 292265; e <= 292380; e++) for (let n = 6714268; n <= 6714395; n++) if (inPoly(BH_POLY, e, n) || inPoly(BH_PARK, e, n)) stamp(...toW(e, n), 0.7 * m2);
   BH_POLY.forEach((p, i) => { const q = BH_POLY[(i + 1) % BH_POLY.length]; for (let t = 0; t <= 1; t += 0.05) stamp(...toW(lerp(p[0], q[0], t), lerp(p[1], q[1], t)), 5 * m2); });
-  // Trinn 1 – B1 (B03–B05): to forskjøvne rekker småhus med saltak langs koten, tun mellom rekkene
-  zone('B1', [[292398, 6714338, 4], [292382, 6714249, 3], [292442, 6714205, 3]], (K, x, z, n, s) => { // B03 nord for f_KV07, B04 og B05 på hver side av f_V09
-    const up = 13 * m2;
-    const tun = loc(x, z, s, 3.5 * m2, -up / 2); // tunet mellom rekkene; utelates heller enn å flyttes vekk fra husene
-    if (!onRoad(...tun, s, n * 15 * m2, 6 * m2, 0)) plate(K, M.paving, ...tun, s, n * 15 * m2, 6 * m2);
-    for (const [row, off] of [[0, 0], [1, -up]]) rowAlong(K, ...loc(x, z, s, row * 7 * m2, off), s, n, 15.5 * m2, (px, pz, i) => placed(K, px, pz, s, { L: 11.5 * m2, D: 8.5 * m2, H: 5.8 * m2, wall: walls[(i + row) % 3], pitch: 33 }));
-    lamps.push(loc(x, z, s, 0, -up / 2));
-  });
+  // Bebyggelsen i B1–B4: fotavtrykk og retning fra illustrasjonsplanene for delfeltene (17018, 07.03.2023, 1:500), georeferert mot SOSI-plankartet.
+  // [Ø, N, lengde m, bredde m, lengderetning (grader fra nord), type, etasjer] – t tomannsbolig/rekkehus, e enebolig, s seksmannsbolig, b leilighetsbygg, g garasje, c carport
+  const PLAN = {
+    B1: [[292390.4, 6714348.6, 13.2, 7.2, 90, 't'], [292391.8, 6714341.2, 8, 7.2, 0, 'g'], [292417.8, 6714335.2, 13.3, 7.3, 23, 't'], [292390.3, 6714333.6, 13, 7.2, 90, 't'],
+      [292425.3, 6714333.5, 13, 7.3, 113, 'g'], [292431.6, 6714329.2, 13.3, 7.3, 23, 't'], [292449.6, 6714321.5, 13.3, 7.3, 23, 't'], [292457, 6714319.8, 13.1, 7.3, 113, 'g'],
+      [292370.5, 6714319.6, 13.3, 7.3, 52, 't'], [292463.4, 6714315.6, 13.3, 7.3, 23, 't'], [292376.3, 6714314.5, 8.3, 7.3, 142, 'g'], [292379.8, 6714307.8, 13.3, 7.3, 52, 't'],
+      [292352.4, 6714288.4, 15.1, 14, 31, 't'], [292405, 6714287.5, 14, 7, 90, 't'], [292460, 6714282.9, 13.3, 7.2, 76, 't'], [292364.6, 6714281.1, 15.5, 15.1, 121, 't'],
+      [292406.9, 6714280, 8, 7, 0, 'g'], [292463.2, 6714276.1, 13.1, 7.3, 165, 'g'], [292405, 6714272.5, 14, 7, 90, 't'], [292463.7, 6714268.4, 13.3, 7.3, 76, 't'],
+      [292394.7, 6714255.1, 14.3, 7.3, 31, 't'], [292402.1, 6714252.9, 8.3, 7.3, 121, 'g'], [292450.6, 6714250.7, 13.3, 7.3, 76, 't'], [292407.6, 6714247.5, 14.3, 7.3, 31, 't'],
+      [292453.8, 6714243.8, 12.9, 7.3, 166, 'g'], [292454.4, 6714236.2, 13.3, 7.3, 76, 't'], [292433.7, 6714221.9, 14.3, 7.2, 76, 't'], [292403.4, 6714218.9, 15.1, 8.5, 62, 't'],
+      [292422.8, 6714216.6, 7.7, 6.8, 162, 'g'], [292437.4, 6714215.1, 13.1, 7.3, 166, 'g'], [292437.5, 6714207.3, 14.3, 7.3, 76, 't'], [292408.7, 6714203.1, 15.1, 8.5, 81, 't'],
+      [292438.4, 6714190.6, 14.2, 7.2, 97, 't'], [292408.7, 6714184.1, 15.1, 8.4, 100, 't'], [292437.5, 6714183.2, 12.9, 7.2, 7, 'g'], [292436.6, 6714175.7, 14.2, 7.2, 97, 't'],
+      [292422.9, 6714170.5, 7.7, 6.8, 18, 'g'], [292403.3, 6714168.4, 15.1, 8.5, 118, 't'], [292431.5, 6714159.7, 14.3, 7.3, 119, 't'], [292427.9, 6714153.2, 13.1, 7.3, 29, 'g'],
+      [292424.3, 6714146.6, 14.3, 7.3, 119, 't']],
+    B4: [[292345.2, 6714610.3, 8.7, 7.3, 26, 'g'], [292328.4, 6714592.8, 12.9, 11.9, 24, 'e'], [292362.7, 6714575.8, 6.3, 6.2, 100, 'g'], [292275.5, 6714571, 10.8, 9.3, 53, 't'],
+      [292362.2, 6714568.4, 10.3, 9.2, 99, 't'], [292311.9, 6714563.2, 13.3, 12.3, 114, 'e'], [292271.8, 6714562.7, 10.7, 9.3, 53, 't'], [292363.5, 6714561, 10.3, 9.3, 99, 't'],
+      [292268.1, 6714554.3, 10.7, 9.2, 53, 't'], [292364.3, 6714553.3, 6.3, 6.3, 9, 'g'], [292334.7, 6714549.3, 14.3, 10.3, 139, 'e'], [292264.3, 6714545.9, 10.8, 9.3, 53, 't'],
+      [292298.8, 6714539.5, 6.3, 6.3, 24, 'g'], [292261.6, 6714538.2, 9.3, 8.3, 143, 't'], [292361.8, 6714537, 17.6, 9.6, 90, 'e'], [292306.6, 6714534.9, 12.3, 12.2, 115, 'e'],
+      [292248.8, 6714520.4, 9.3, 8.2, 53, 't'], [292253.5, 6714513.9, 9.3, 8.2, 53, 't'], [292258.3, 6714507.5, 9.3, 8.2, 53, 't'], [292263.1, 6714501.1, 9.4, 8.3, 53, 't'],
+      [292229.5, 6714497.1, 6.3, 6.3, 117, 'g'], [292228, 6714487.8, 12.3, 11.9, 118, 't'], [292233.2, 6714486.7, 6.3, 6.3, 27, 'g'], [292230.2, 6714478.8, 10.4, 8.3, 27, 't'],
+      [292302.4, 6714473.3, 12.3, 10.3, 101, 'e'], [292228.8, 6714456.7, 30.3, 9.3, 116, 's'], [292275.7, 6714453.9, 12.3, 6.3, 125, 'g'], [292267.8, 6714450.3, 9.5, 9.3, 125, 't'],
+      [292308.2, 6714449.1, 12.3, 10.3, 102, 'e'], [292275.1, 6714445.2, 9.3, 9.3, 35, 't'], [292287.7, 6714430.4, 12.3, 10.3, 131, 'e']],
+    B3: [[292067.3, 6714487, 20.6, 24.4, 118, 'b', 5], [292128.4, 6714484.5, 17.4, 16.4, 140, 'b', 5], [292085.5, 6714477.4, 20.6, 24.4, 118, 'b', 5], [292105.1, 6714449.9, 21, 19, 139, 'b', 5],
+      [292164.7, 6714445.5, 15.9, 20.9, 23, 'b', 6], [292115.9, 6714433.4, 22.8, 21.2, 55, 'b', 5], [292158.5, 6714430.9, 15.9, 20.9, 23, 'b', 6], [292151.2, 6714408.3, 16.1, 23.4, 23, 'b', 5],
+      [292048.3, 6714398, 20.4, 10.6, 33, 'b', 5], [292144.8, 6714393.5, 16.1, 23.4, 23, 'b', 5], [292059.1, 6714390.5, 21.2, 17.3, 36, 'b', 5], [292075.4, 6714378.6, 23.7, 21.7, 125, 'b', 5],
+      [292037, 6714357.6, 10.2, 7.4, 40, 't'], [292114, 6714353.2, 20.4, 18.1, 23, 'b', 5], [292045.9, 6714352.8, 14.5, 12.9, 41, 't'], [292126.4, 6714344.9, 19, 16.2, 23, 'b', 5],
+      [292050, 6714343.1, 13.4, 11.8, 61, 't'], [292058.6, 6714337.2, 14.5, 13, 40, 't'], [292078.4, 6714322.4, 10.2, 7.5, 40, 't'], [292087.2, 6714317.7, 14.5, 12.6, 40, 't'],
+      [292093.4, 6714312.4, 14.4, 11.2, 40, 't'], [292104.7, 6714307.6, 14.5, 12.9, 40, 't'], [292049.7, 6714306.8, 17, 6.6, 40, 't'], [292055.2, 6714302.1, 16.9, 8.4, 40, 't'],
+      [292061.3, 6714296.9, 16.9, 8.4, 40, 't'], [292067.5, 6714291.6, 16.9, 8.4, 40, 't'], [292024, 6714287.2, 12.4, 12.4, 40, 't'], [292074.3, 6714285.8, 16.9, 10.2, 40, 't'],
+      [292031.8, 6714280.5, 12.4, 8.7, 40, 't'], [292038.2, 6714275.1, 12.4, 8.7, 40, 't'], [292043.3, 6714270.7, 12.4, 5.1, 40, 't'], [292053.8, 6714265.9, 12.8, 3.3, 130, 'g']],
+    B2: [[292199.3, 6714422.8, 30.7, 5.3, 23, 'c'], [292184.5, 6714417.4, 40.3, 5.3, 23, 'c'], [292229.3, 6714411.4, 11.3, 11.3, 140, 't'], [292237.5, 6714411.1, 17, 11, 83, 't'],
+      [292238.9, 6714400.6, 17.1, 9.9, 11, 't'], [292249.6, 6714397.9, 12.6, 12.3, 101, 't'], [292256.8, 6714391.9, 14, 11.3, 140, 't'], [292219, 6714391, 11.3, 11.3, 140, 'e'],
+      [292231.2, 6714376.4, 11.3, 11.3, 50, 'e'], [292175, 6714371.1, 11.3, 11.3, 140, 't'], [292184.3, 6714369.3, 14.7, 12.3, 101, 't'], [292239, 6714355.9, 11.3, 11.3, 159, 'e'],
+      [292166.5, 6714349.7, 12.3, 10.3, 113, 'e'], [292190.1, 6714342.7, 11.3, 11.3, 113, 't'], [292190.9, 6714334.3, 15.4, 10.9, 75, 't'], [292159.1, 6714331, 11.3, 11.3, 23, 'e'],
+      [292196.1, 6714327, 11.6, 10.6, 140, 't'], [292189.6, 6714318.6, 16.8, 11.3, 23, 't'], [292189.4, 6714310.5, 11.5, 11.3, 23, 't'], [292213.6, 6714290.5, 11.3, 11.3, 164, 'e'],
+      [292144.6, 6714284.4, 10.3, 10.3, 141, 'e'], [292148.9, 6714275.1, 10.3, 5.3, 141, 'g'], [292216.9, 6714269.4, 11.3, 11.3, 123, 'e'], [292157.2, 6714269, 10.3, 10.3, 141, 'e'],
+      [292190, 6714260.7, 11.3, 11.3, 129, 'e'], [292127.2, 6714260.2, 11.3, 11.3, 79, 'e'], [292179.2, 6714243.8, 11.3, 11.3, 129, 'e'], [292134.1, 6714240.5, 11.3, 11.3, 169, 'e'],
+      [292167.6, 6714227.5, 11.3, 11.3, 129, 'e'], [292146.5, 6714218.9, 11.3, 11.3, 169, 'e']]
+  };
+  const rotOf = brg => (90 - brg) * Math.PI / 180; // kompassretning for lengdeaksen/mønet -> husets rotasjon
+  // ett bygg fra planen: saltak i B1 og B4, flate tak i B2 og B3 (som arkene), valmtak på leilighetsbyggene; house() setter det på terrenget under seg
+  // bratt tomt: bygget trappes ned skråningen i inntil tre nivåer (hvert på sin egen bakke) i stedet for å stå på én høy sokkel
+  function stepped(K, x, z, rot, o) {
+    const [lo, hi] = groundSpan(x, z, rot, o.L, o.D), g = (lx, lz) => groundY(...loc(x, z, rot, lx, lz));
+    const alongL = Math.abs(g(o.L / 2, 0) - g(-o.L / 2, 0)) > Math.abs(g(0, o.D / 2) - g(0, -o.D / 2)), len = alongL ? o.L : o.D;
+    const n = clamp(Math.min(Math.ceil((hi - lo) / (6 * m2)), Math.floor(len / (5 * m2))), 1, 3);
+    for (let i = 0; i < n; i++) {
+      const t = (i - (n - 1) / 2) / n * len, [px, pz] = loc(x, z, rot, alongL ? t : 0, alongL ? 0 : t);
+      house(K, px, pz, rot, { ...o, L: alongL ? o.L / n : o.L, D: alongL ? o.D : o.D / n, balcony: o.balcony && (alongL || i === 0) });
+    }
+  }
+  const plan = saltak => (K, x0, z0, L, _, [, , , D, brg, t, etg], i) => {
+    const o = { L: L * m2, D: D * m2, wall: walls[i % 3] }, rot = rotOf(brg), [x, z] = clearOfRoad(x0, z0, rot, o.L, o.D, (t === 'b' ? 6 : 3) * m2, -0.05); // arkene er fra 2023: skyv inntil 3 m (blokker 6 m) bort fra veiene i plankartet
+    if (t === 'g' || t === 'c') house(K, x, z, rot, { ...o, H: 2.7 * m2, roof: 'flat', wall: M.darkWood, roofTop: M.sedum, glazed: false });
+    else if (t === 'b') stepped(K, x, z, rot, { ...o, H: (etg - 1) * 3 * m2, roof: 'valm', pitch: 22, balcony: true, wall: i % 2 ? M.lime : M.timber }); // parkeringsetasjen ligger i sokkelen
+    else if (saltak || t === 'e') stepped(K, x, z, rot, { ...o, H: (t === 's' ? 6.2 : 5.6) * m2, pitch: 33 });
+    else stepped(K, x, z, rot, { ...o, H: (6 + (i % 3) * 0.3) * m2, roof: 'flat' }); // ulike høyder, så tettstilte klyngehus ikke får sammenfallende takflater
+  };
+  // Trinn 1 – B1 (B03–B05): tomannsboliger med saltak parvis rundt felles garasjer langs internveiene
+  zone('B1', PLAN.B1, plan(true));
   // Trinn 2 – Drømmehagen gårds- og friluftsbarnehage. Fotavtrykk og byggehøyder (k+) fra illustrasjonsplan barnehage 07.03.2023 (1:500),
   // georeferert mot BH-flaten i SOSI-plankartet. Tomten er flat i to nivåer (se scripts/build-terrain.mjs): byggene står på bakken under seg.
   const BH_BUILD = [ // [Ø, N, lengde langs 113°, bredde langs gata (23°), k+ (takhøyde moh.), kledning]
@@ -526,47 +578,27 @@ async function main(renderer) {
     [[292290, 6714282], [292279, 6714291], [292296, 6714326], [292302, 6714342], [292352, 6714326], [292340, 6714302], [292330, 6714287], [292318, 6714279], [292358, 6714340], [292306, 6714296]].forEach(([e, n]) => parkTrees.push(toW(e, n)));
     [[0.35, 0], [0.65, 0], [0.5, 1.2]].forEach(([t]) => lamps.push(SP(t, 0)));
   });
-  // Trinn 3 – B4: stramme funkisvolumer med gesims og småhus rundt torvhuset i tørrlødd stein
-  zone('B4', [[292207, 6714457, 'f'], [292250, 6714552, 's'], [292308, 6714555, 's'], [292262, 6714438, 'f'], [292291, 6714466, 's'], [292293, 6714536, 'f']], (K, x, z, k, s) => {
-    plate(K, M.paving, ...clearOfRoad(...loc(x, z, s, 0, -9 * m2), s, 32 * m2, 6 * m2), s, 32 * m2, 6 * m2);
-    if (k === 'f') rowAlong(K, x, z, s, 2, 17 * m2, (px, pz, i) => placed(K, px, pz, s, { L: 13 * m2, D: 10 * m2, H: 6.2 * m2, roof: 'flat', wall: i ? M.lime : M.timber }));
-    else rowAlong(K, x, z, s, 3, 14 * m2, (px, pz, i) => placed(K, px, pz, s, { L: 10.5 * m2, D: 8 * m2, H: 5.8 * m2, wall: walls[i % 3], pitch: 30 }));
-  });
+  // Trinn 3 – B4: rekkehus, eneboliger og en seksmannsbolig rundt torvhuset i tørrlødd stein
+  zone('B4', PLAN.B4, plan(true));
   { // Torvhuset: murt i tørrlødd stein
     const [x, z] = toW(292242, 6714464), s = slopeAz(x, z), K = kit();
     const p = clearOfRoad(x, z, s, 9 * m2, 6 * m2); house(K, ...p, s, { L: 9 * m2, D: 6 * m2, H: 2.6 * m2, wall: M.stone, pitch: 35, lit: 0 }); bake(K, zones.B4.g); zones.B4.torv = p;
   }
-  // Trinn 4 – B3: rekkehus nederst, avtrappede leilighetsbygg øverst rundt et bilfritt, grønt parktun
-  zone('B3', [[292042, 6714302, 'rk'], [292028, 6714354, 'rk'], [292097, 6714456, 'bb3'], [292046, 6714392, 'bb2'], [292101, 6714354, 'bb2'], [292080, 6714400, 'park']], (K, x, z, k, s) => {
-    if (k === 'rk') for (const off of [-9, 9]) { // rekkehus: seks seksjoner, annenhver kledning og lett forskjøvet liv
-      const [rx, rz] = clearOfRoad(...loc(x, z, s, 0, off * m2), s, 40 * m2, 10 * m2), units = 6, uL = 6.4 * m2;
-      for (let u = 0; u < units; u++) { const [px, pz] = loc(rx, rz, s, (u - (units - 1) / 2) * uL, (u % 2) * 0.9 * m2); house(K, px, pz, s, { L: uL - 0.35 * m2, D: 9 * m2, H: 5.8 * m2, wall: (u + (off > 0)) % 2 ? M.lime : M.timber, pitch: 30, ov: 0.3 * m2 }); }
-    } else if (k === 'park') {
-      plate(K, M.paving, x, z, s, 36 * m2, 28 * m2); plate(K, M.lawn, x, z, s, 31 * m2, 23 * m2);
-      for (let i = 0; i < 12; i++) { const a = i / 12 * 6.2832; lamps.push(loc(x, z, s, Math.cos(a) * 16.5 * m2, Math.sin(a) * 12.5 * m2)); }
-      for (let i = 0; i < 9; i++) parkTrees.push(loc(x, z, s, (rng() - 0.5) * 24 * m2, (rng() - 0.5) * 17 * m2));
-    } else { const n = k === 'bb3' ? 3 : 2; rowAlong(K, x, z, s, n, 29 * m2, (px, pz, i) => placed(K, px, pz, s, { L: 21 * m2, D: 13 * m2, H: (12 + ((i + n) % 3) * 3) * m2, roof: 'flat', setback: true, balcony: true, wall: i % 2 ? M.lime : M.timber })); }
-  });
-  // Trinn 5 – B2 «Havråtunet»: små klyngetun i U-form rundt grøntdraget, med gangbroer
-  zone('B2', [[292203, 6714270], [292136, 6714221], [292127, 6714283], [292222, 6714360], [292165, 6714367], [292228, 6714405], [292181, 6714311]], (K, x0, z0, _, s) => {
-    const [x, z] = clearOfRoad(x0, z0, s, 34 * m2, 28 * m2); // hele U-en med takutstikk
-    plate(K, M.paving, x, z, s, 14 * m2, 13 * m2);
-    [[0, 8, 0, 15], [-11, -1, Math.PI / 2, 9.5], [11, -1, -Math.PI / 2, 9.5]].forEach(([lx, lz, r, L], i) => { const [px, pz] = loc(x, z, s, lx * m2, lz * m2); house(K, px, pz, s + r, { L: L * m2, D: 8 * m2, H: 5.6 * m2, wall: [M.timber, M.timber, M.lime][i], pitch: 36 }); });
-    lamps.push([x, z]);
-  });
-  { // lyse gangbroer over grøntdraget
-    const [x0, z0] = toW(292150, 6714330), [x1, z1] = toW(292200, 6714330), K = kit(), len = Math.hypot(x1 - x0, z1 - z0) * 0.5, rot = Math.atan2(z0 - z1, x1 - x0);
-    for (let i = 0; i < 2; i++) {
-      const xx = lerp(x0, x1, 0.25 + i * 0.5), zz = lerp(z0, z1, 0.25 + i * 0.5) + (i - 0.5) * 0.6, [, hi] = groundSpan(xx, zz, rot, len, 0.1), y = hi + 0.07;
-      box(K, M.lime, len, 0.03, 0.09, xx, y, zz, rot);
-      for (const sd of [-1, 1]) { const [rx, rz] = loc(xx, zz, rot, 0, sd * 0.045); box(K, M.rail, len, 0.035, 0.008, rx, y + 0.032, rz, rot); }
-      for (let k = -2; k <= 2; k++) { const [px, pz] = loc(xx, zz, rot, k * len * 0.24, 0), gy = groundY(px, pz) - 0.06; box(K, M.plinth, 0.022, y - gy, 0.022, px, (y + gy) / 2, pz, rot); }
-    }
+  // Trinn 4 – B3: avtrappede rekkehus nederst, leilighetsbygg med valmtak og parkering i sokkelen øverst
+  zone('B3', PLAN.B3, plan(false));
+  // Trinn 5 – B2 «Havråtunet»: rekkehusklynger og kompakte eneboliger rundt grøntdraget
+  zone('B2', PLAN.B2, plan(false));
+  { // lys gangbro over grøntdraget, der illustrasjonsplanen for B2 viser den
+    const [x0, z0] = toW(292215.5, 6714357.4), [x1, z1] = toW(292227.7, 6714363.6), K = kit(), len = Math.hypot(x1 - x0, z1 - z0), rot = Math.atan2(z0 - z1, x1 - x0);
+    const xx = (x0 + x1) / 2, zz = (z0 + z1) / 2, [, hi] = groundSpan(xx, zz, rot, len, 0.1), y = hi + 0.07;
+    box(K, M.lime, len, 0.03, 0.09, xx, y, zz, rot);
+    for (const sd of [-1, 1]) { const [rx, rz] = loc(xx, zz, rot, 0, sd * 0.045); box(K, M.rail, len, 0.035, 0.008, rx, y + 0.032, rz, rot); }
+    for (let k = -2; k <= 2; k++) { const [px, pz] = loc(xx, zz, rot, k * len * 0.24, 0), gy = groundY(px, pz) - 0.06; box(K, M.plinth, 0.022, y - gy, 0.022, px, (y + gy) / 2, pz, rot); }
     bake(K, zones.B2.g);
   }
-  // Videre etapper: B/T i nord og vestlige felt mot Dalstø – halvtransparente kapasitetsvolumer
-  zone('BT', [[292162, 6714614, 'bt'], [291855, 6714432], [291931, 6714563], [292099, 6714715], [291999, 6714763]], (K, x, z, k, s) => {
-    const n = k === 'bt' ? 4 : 3;
+  // Videre etapper i vest og nordvest – halvtransparente kapasitetsvolumer (de to gamle plassholderne i skråningen over B2/B4 er fjernet)
+  zone('BT', [[291855, 6714432], [291931, 6714563], [291999, 6714763]], (K, x, z, k, s) => {
+    const n = 3;
     for (let i = 0; i < n; i++) { const [px, pz] = loc(x, z, s, (i - (n - 1) / 2) * 1.0, 0), [lo] = groundSpan(px, pz, s, 20 * m2, 14 * m2); box(K, M.future, 20 * m2, 11 * m2, 14 * m2, px, lo + 5.5 * m2, pz, s); footprints.push([px, pz, 0.55]); }
   });
   zones.BT.g.children.forEach(m => { const e = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry, 30), edgeMat); e.computeLineDistances(); m.add(e); });
@@ -602,7 +634,6 @@ async function main(renderer) {
   // Plassering, størrelse og mønets retning avlest fra grunnkartet i plankart 17018 og flyfoto (UTM32). Stilisert og nedtonet.
   {
     const K = kit(), g = new THREE.Group(); world.add(g);
-    const rotOf = brg => (90 - brg) * Math.PI / 180; // kompassretning for mønet -> husets rotasjon
     const free = (x, z, rot, L, D, pad = 1 * m2) => Math.abs(x) < S / 2 - 0.3 && Math.abs(z) < S / 2 - 0.3 && hAt(x, z) > 2 && !onRoad(x, z, rot, L, D, pad);
     const dark = { cap: M.roof, lit: 0.3, ov: 0.3 * m2 };
     // Mjåtveitmarka: rekkehusrekker [Ø, N, lengde m, mønets retning], 10 m dype, seksjoner på ca. 6,5 m med hagestripe mot sør/vest
