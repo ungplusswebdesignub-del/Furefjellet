@@ -45,7 +45,7 @@ async function main(renderer) {
   const { smoothstep, lerp, clamp } = THREE.MathUtils;
   const meta = await (await fetch(url('/models/terrain.json'))).json();
   const [heights, maskImg, planImg, orthoImg] = await Promise.all([loadHeights('/models/terrain.png', meta), loadImage('/models/terrain-mask.png'), loadImage('/models/plankart.webp'), has('/models/ortofoto.webp') ? loadImage('/models/ortofoto.webp').catch(() => null) : null]);
-  const S = 44, U = S / meta.size, VX = 1.5, VY = U * VX, BOT = -1.05; // 1 enhet ≈ 22,7 m; høyder overdrives 1,5×
+  const S = 44, U = S / meta.size, VY = U, BOT = -1.05; // 1 enhet ≈ 22,7 m; ekte 1:1-målestokk (høyder overdrives ikke)
   const N = meta.width, WL = 0.25 * VY; // vannflate litt over 0 moh.
 
   // ---------- Renderer ----------
@@ -276,14 +276,15 @@ async function main(renderer) {
   // eksisterende grusveg fra barnehageparkeringen langs barnehagen og ned dalen til gården og naustene i Mjåtveitstø (flyfoto og grunnkart)
   const FARM_ROAD = [[292322.3, 6714387.9], [292313.9, 6714366.3], [292299.3, 6714343.5], [292284.6, 6714315.8], [292268.4, 6714291.4], [292253.7, 6714263.8], [292242.3, 6714244.2], [292232.6, 6714219.8], [292224.4, 6714188.9],
     [292225.5, 6714160], [292226, 6714130], [292226, 6714100], [292226, 6714070], [292224, 6714045], [292221, 6714032]];
-  const RB = toW(292528.8, 6714526.7), RBR = 0.52; // ny rundkjøring ved Mjåtveitmarka (kryss FV564 / hovedveien)
-  const RBY = Math.max(...Array.from({ length: 25 }, (_, i) => { const a = i / 24 * 6.2832, r = i % 2 ? RBR + 0.15 : RBR * 0.5; return groundY(RB[0] + Math.cos(a) * r, RB[1] + Math.sin(a) * r); }), WL) + 0.05;
+  // dagens T-kryss ved Mjåtveitmarka: sidevegen fra vest møter Fv. 564 (ortofoto og grunnkart; rundkjøringen i plankartet er ikke bygget). Felles flatt nivå i krysset.
+  const KX = toW(292528.8, 6714526.7), KR = 0.22;
+  const KY = Math.max(...Array.from({ length: 13 }, (_, i) => { const a = i / 12 * 6.2832; return groundY(KX[0] + Math.cos(a) * KR, KX[1] + Math.sin(a) * KR); }), WL) + 0.05;
   const RM = 880, roadMask = new Uint8Array(RM * RM);
   const roadAt = (x, z) => roadMask[clamp(((z + S / 2) / S * RM) | 0, 0, RM - 1) * RM + clamp(((x + S / 2) / S * RM) | 0, 0, RM - 1)];
   const stamp = (x, z, r) => { const k = RM / S, cx = (x + S / 2) * k, cz = (z + S / 2) * k, R = r * k; for (let j = Math.floor(cz - R); j <= cz + R; j++) for (let i = Math.floor(cx - R); i <= cx + R; i++) if (i >= 0 && j >= 0 && i < RM && j < RM && (i - cx) ** 2 + (j - cz) ** 2 <= R * R) roadMask[j * RM + i] = 1; };
   // Hevet bånd med kanter: høydeprofilen er maks-utvidet og deretter glattet, så båndet er mykt og aldri havner under bakken
-  function ribbon(pts, width, { closed = false, lift = 0.035, flat = null, hug = false } = {}) { // hug: følger midten av terrenget (skjæring og fylling) i stedet for øvre kant
-    const curve = new THREE.CatmullRomCurve3(pts.map(([x, z]) => new THREE.Vector3(x, 0, z)), closed, 'centripetal');
+  function ribbon(pts, width, { lift = 0.035, hug = false, over = 0 } = {}) { // hug: følger midten av terrenget (skjæring og fylling) i stedet for øvre kant; over: løft i krysset
+    const curve = new THREE.CatmullRomCurve3(pts.map(([x, z]) => new THREE.Vector3(x, 0, z)), false, 'centripetal');
     const n = Math.ceil(curve.getLength() / 0.07), S4 = [];
     for (let i = 0; i <= n; i++) {
       const q = curve.getPointAt(i / n), t = curve.getTangentAt(i / n), nx = -t.z * width / 2, nz = t.x * width / 2;
@@ -296,7 +297,7 @@ async function main(renderer) {
     const pos = [], u = [], idx = [], line = [];
     S4.forEach((s, i) => {
       let y = Math.min(ys[i], s.raw + (hug ? 0.04 : 0.08)); // glattet, men aldri en bro over en skråning (maks ca. 1,8 m over bakken)
-      if (flat === null) y = lerp(y, Math.max(RBY, s.raw + lift), 1 - smoothstep(Math.hypot(s.x - RB[0], s.z - RB[1]), RBR, RBR + 1.1)); else y = flat;
+      y = lerp(y, Math.max(KY, s.raw + lift) + over, 1 - smoothstep(Math.hypot(s.x - KX[0], s.z - KX[1]), KR, KR + 0.8));
       line.push(new THREE.Vector3(s.x, y, s.z)); stamp(s.x, s.z, width / 2 + 0.05);
       [[1, -0.12, 2], [1, 0, 1], [-1, 0, -1], [-1, -0.12, -2]].forEach(([k, dy, uu]) => { pos.push(s.x + s.nx * k, y + dy, s.z + s.nz * k); u.push(uu); });
       if (i < n) for (let k = 0; k < 3; k++) { const a = i * 4 + k, b = a + 4; idx.push(a, b, a + 1, a + 1, b, b + 1); }
@@ -317,9 +318,8 @@ async function main(renderer) {
   const asphalt = roadMat(0x6f7374, 0xd9d6cc), trail = roadMat(0xece6d6, 0xc9c1ad), roadLines = [];
   {
     const add = (list, mat) => { const m = new THREE.Mesh(mergeGeometries(list), mat); m.receiveShadow = true; world.add(m); };
-    add(ROADS.map(([w, pts], i) => { const r = ribbon(ptsW(pts), w, { lift: 0.035 + i * 0.0015 }); roadLines.push({ w, line: r.line }); return r.g; })
-      .concat(ribbon(Array.from({ length: 12 }, (_, i) => [RB[0] + Math.cos(i / 12 * 6.2832) * RBR, RB[1] + Math.sin(i / 12 * 6.2832) * RBR]), 0.3, { closed: true, flat: RBY + 0.015 }).g), asphalt);
-    const isle = new THREE.Mesh(new THREE.CylinderGeometry(RBR - 0.15, RBR - 0.15, 0.2, 40), M.lawn); isle.position.set(RB[0], RBY - 0.07, RB[1]); isle.receiveShadow = true; world.add(isle); stamp(...RB, RBR + 0.2);
+    // Fv. 564 går gjennomgående over krysset; sidevegen legges like under, så hovedvegens kant og dekke ligger øverst
+    add(ROADS.map(([w, pts], i) => { const r = ribbon(ptsW(pts), w, { lift: 0.035 + i * 0.0015, over: i ? 0 : 0.012 }); roadLines.push({ w, line: r.line }); return r.g; }), asphalt);
     // turstier: punkter som havner i sjøen skyves opp på land
     const ashore = ([x, z]) => { for (let i = 0; i < 40 && hAt(x, z) < 2.5; i++) { const a = slopeAz(x, z); x += Math.sin(a) * 0.12 + 0.03; z += Math.cos(a) * 0.12 - 0.03; } return [x, z]; };
     const trails = PATHS.map(p => ribbon(ptsW(p).map(ashore), 0.085));
@@ -790,7 +790,7 @@ async function main(renderer) {
       fragmentShader: '#include <fog_pars_fragment>\nvarying vec3 vP; uniform vec3 sea, hor; uniform float uA; void main(){ float r = length(vP.xz); gl_FragColor = vec4(mix(sea, hor, 0.12 + smoothstep(24.0, 145.0, r) * 0.7), uA);\n#include <fog_fragment>\n}' }));
     sea.position.y = WL; sea.renderOrder = -8; vista.add(sea);
     const fb = (x, y) => (Math.sin(x * 1.7 + y * 0.9) + Math.sin(x * 0.6 - y * 1.3) + 2) / 4;
-    [[120, 15, 0.28, 3], [98, 9.5, 0.5, 7], [78, 5, 0.72, 11]].forEach(([R0, hMax, k, f], li) => {
+    [[120, 10, 0.28, 3], [98, 6.3, 0.5, 7], [78, 3.3, 0.72, 11]].forEach(([R0, hMax, k, f], li) => {
       const n = 160, pos = [], idx = [];
       for (let i = 0; i <= n; i++) { const a = i / n * Math.PI * 2, h = hMax * (0.25 + 0.75 * fb(Math.cos(a) * f + li * 9, Math.sin(a) * f)); pos.push(Math.cos(a) * R0, h, Math.sin(a) * R0, Math.cos(a) * R0, -0.5, Math.sin(a) * R0); if (i < n) { const b = i * 2; idx.push(b, b + 1, b + 2, b + 1, b + 3, b + 2); } }
       const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx);
@@ -821,20 +821,20 @@ async function main(renderer) {
     }
     if (detailId && zones[detailId]) { const z = zones[detailId]; return { az: 32, el: 38, tgt: z.ctr.clone(), zoom: clamp(9 / z.r, 0.9, 2.4) * exZoom * (n ? 0.7 : 1), ...off }; }
     if (phaseOn() && phase !== 'BT') { const z = zones[phase]; return { az: 32, el: 40, tgt: z.ctr.clone(), zoom: clamp(7 / z.r, 0.8, 1.8) * exZoom * (n ? 0.6 : 1), sx: 0, sy: 0 }; }
-    if (explore) return { az: 32, el: 40, tgt: new THREE.Vector3(1, 2, 0), zoom: (n ? 0.5 : 0.62) * exZoom, sx: 0, sy: 0 };
+    if (explore) return { az: 32, el: 40, tgt: new THREE.Vector3(1, 1.3, 0), zoom: (n ? 0.5 : 0.62) * exZoom, sx: 0, sy: 0 };
     return pathView(camState.t);
   }
   // Kamerabane gjennom kapitlene (CatmullRom): az, el, zoom, mål x/y/z, forskyvning x/y
   let path = null;
   function buildCamPath() {
     const n = narrow(), c3 = zones.B3.ctr, c1 = zones.B1.ctr, K = [
-      [32, 36, 0.5, 1, 1.5, 0, 0.12, -0.02],                 // 0   Oversikt
-      [150, 22, 0.75, pk[0], 3, pk[1] + 4, 0.18, 0],         // 0.5 over Furefjellet mot fjorden
-      [200, 30, 0.85, -2, 1, 6, 0.21, 0],                    // 1   Kvaliteter og natur (sør/vest, kyst og grøntdrag)
-      [70, 30, 1.1, c1.x, 2.5, c1.z, 0.21, 0],               // 1.5 inn fra Mjåtveitmarka
-      [30, 42, 1.05, c3.x + 2, 2.5, c3.z + 1, 0.21, 0],      // 2   Delområder
-      [10, 70, 0.75, 2, 1, 0, -0.12, 0],                     // 2.5 planoversikt ovenfra (bildestripen), glir mot venstre
-      [60, 34, 0.62, 1, 1, 0, -0.26, 0]                   // 3   Utvikling og kontakt
+      [32, 36, 0.5, 1, 1, 0, 0.12, -0.02],                   // 0   Oversikt
+      [150, 22, 0.75, pk[0], 2, pk[1] + 4, 0.18, 0],         // 0.5 over Furefjellet mot fjorden
+      [200, 30, 0.85, -2, 0.7, 6, 0.21, 0],                  // 1   Kvaliteter og natur (sør/vest, kyst og grøntdrag)
+      [70, 30, 1.1, c1.x, 1.7, c1.z, 0.21, 0],               // 1.5 inn fra Mjåtveitmarka
+      [30, 42, 1.05, c3.x + 2, 1.7, c3.z + 1, 0.21, 0],      // 2   Delområder
+      [10, 70, 0.75, 2, 0.7, 0, -0.12, 0],                   // 2.5 planoversikt ovenfra (bildestripen), glir mot venstre
+      [60, 34, 0.62, 1, 0.7, 0, -0.26, 0]                 // 3   Utvikling og kontakt
     ].map((k, i) => n ? [k[0], k[1], k[2] * (i ? 0.62 : 1), k[3], k[4], k[5], 0, i ? 0.2 : 0.04] : k);
     const curve = (a, b, c) => new THREE.CatmullRomCurve3(K.map(k => new THREE.Vector3(k[a], k[b], k[c])), false, 'catmullrom', 0.5);
     path = { a: curve(0, 1, 2), t: curve(3, 4, 5), s: curve(6, 7, 7) };

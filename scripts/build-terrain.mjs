@@ -84,8 +84,18 @@ const KOTER = [[292422, 6714320, 53], [292389, 6714208, 46], [292394, 6714267, 5
   [292256, 6714537, 60], [292225, 6714442, 63], [292321, 6714540, 62], [292140, 6714269, 61], [292320, 6714325, 34], [292295, 6714303, 31], [292049, 6714277, 57], [292080, 6714313, 64], [292055, 6714379, 80], [292106, 6714339, 74],
   [292136, 6714452, 74], [292103, 6714438, 84], [292072, 6714480, 90], [292295, 6714446, 61], [292426, 6714511, 51], [292345, 6714382, 39], [292375, 6714384, 46], [292382, 6714359, 48], [292404, 6714427, 47], [292365, 6714445, 46],
   [292358, 6714415, 44], [292391, 6714488, 50], [292036, 6714338, 64], [292180, 6714329, 62], [292236, 6714390, 60], [292296, 6714525, 61], [292355, 6714541, 61]]; // «BH k+» i plankart 17018 (19.03.2026); bakken antas ca. 7 m under
-const samples = KOTER.map(([e, n, k]) => [...toPx(e, n), k - 7, 6]);
 const known = i => measured[i] || sea[i];
+// Terrengkoter «+NN.N» i 2D-illustrasjonsplanen (07.03.2023, 1:2000, nord opp), georeferert mot byggene i delfeltarkene. De er bedre enn k−7,
+// særlig i dalsidene rundt barnehagen (k−7 la sidene langs adkomstveien 7–9 m for høyt). Bare koter i estimerte piksler brukes.
+const ILL = path.join(root, 'referanser/17018_2D illustrasjonsplan hele planområdet_Furefjellet_07.03.2023_A0.pdf');
+if (!fs.existsSync(ILL)) throw new Error('Mangler ' + ILL);
+const illItems = (await (await (await pdfjs.getDocument({ data: new Uint8Array(fs.readFileSync(ILL)), verbosity: 0 }).promise).getPage(1)).getTextContent()).items;
+const SPOT = illItems.filter(t => /^\+\s*\d{1,3}([.,]\d)?$/.test(t.str.trim())).map(t => [(t.transform[4] + t.width / 2) / 1.4173 + 291274, (t.transform[5] + t.transform[3] / 3) / 1.4173 + 6713501.3, +t.str.replace(/[+\s]/g, '').replace(',', '.')])
+  .filter(([e, n]) => { const [x, y] = toPx(e, n).map(Math.floor); return x >= 0 && y >= 0 && x < W && y < H && !known(y * W + x); });
+if (SPOT.length < 100) throw new Error('Fant bare ' + SPOT.length + ' terrengkoter i illustrasjonsplanen');
+const samples = KOTER.filter(([e, n]) => !SPOT.some(s => Math.hypot(s[0] - e, s[1] - n) < 30)).map(([e, n, k]) => [...toPx(e, n), k - 7, 6])
+  .concat(SPOT.map(([e, n, v]) => [...toPx(e, n), v, 8]));
+console.log(SPOT.length, 'terrengkoter fra illustrasjonsplanen,', samples.length - SPOT.length, 'k−7-punkter uten kote i nærheten');
 for (let y = 0; y < H; y += 3) for (let x = 0; x < W; x += 3) { // kanten av målt terreng og kystlinjen
   const i = y * W + x; if (!known(i)) continue;
   let edge = false; for (const [dx, dy] of [[3, 0], [-3, 0], [0, 3], [0, -3]]) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < W && yy < H && !known(yy * W + xx)) edge = true; }
@@ -129,13 +139,13 @@ for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
   // dalbunnen: senk (aldri hev) til en jevn bunn ca. 20 m bred med sider på ca. 1:2,4
   const [dv, , , seg, t] = nearest(VALLEY, e, n, false);
   if (dv < 80) { const hv = VALLEY[seg][2] + (VALLEY[seg + 1][2] - VALLEY[seg][2]) * t + Math.max(0, dv - 10) * 0.42; heights[i] -= (1 - sstep((dv - 35) / 40)) * Math.max(0, heights[i] - hv); }
-  // tomt og parkering: helt flate; overgang til terrenget over 12 m
+  // tomt og parkering: helt flate; overgang til terrenget over 20 m
   let level;
   if (inPoly(BH_POLY, e, n)) level = bhLevel(e, n); else if (inPoly(BH_PARK, e, n)) level = 28;
   if (level !== undefined) heights[i] = level;
   else {
     const a = nearest(BH_POLY, e, n), b = nearest(BH_PARK, e, n), [d, pe, pn] = a[0] <= b[0] ? a : b;
-    if (d < 12) heights[i] += ((a[0] <= b[0] ? bhLevel(pe, pn) : 28) - heights[i]) * (1 - sstep(d / 12)); // bratt dalside / bergvegg som i snitt C-C; B1 på hylla over står urørt
+    if (d < 20) heights[i] += ((a[0] <= b[0] ? bhLevel(pe, pn) : 28) - heights[i]) * (1 - sstep(d / 20)); // dalsidene stiger 8–16 m over 15–35 m som i snitt C-C og D-D
   }
   if (Math.abs(heights[i] - h0) > 0.05) bhChanged++;
 }
