@@ -259,9 +259,9 @@ async function main(renderer) {
     [0.3, [[292528.8, 6714526.7], [1748, 520], [1628, 480], [1558, 425], [1478, 362], [1398, 340], [1338, 362], [1300, 405], [1250, 490], [1190, 600], [1150, 710], [1115, 800], [1080, 900], [1040, 980], [990, 1070], [920, 1120], [840, 1135], [770, 1120], [700, 1090], [680, 1068]]], // hovedveien: B4, B3
     [0.22, [[1628, 480], [1578, 560], [1538, 640], [1498, 730], [1448, 800], [1428, 844]]], // BH: ned til parkeringen (+28,0)
     [0.22, [[292529.3, 6714334.6], [292509.5, 6714329.2], [292489.5, 6714318.3], [292472.9, 6714303.6], [292452.4, 6714295.9], [292421.6, 6714298.7], [292395.8, 6714301]]], // B1: f_KV07 til PP01
-    [0.2, [[1150, 710], [1092, 694], [1040, 642], [1010, 560], [970, 480], [940, 400]]], // B3 nord og B/T
+    [0.2, [[1150, 710], [292174, 6714465], [292157.5, 6714477.5], [292146.3, 6714490], [292138.8, 6714515], [292134, 6714535], [292125, 6714565], [292110, 6714590], [940, 400]]], // B3 nord og B/T: langs plangrensen som i B3-arket
     [0.2, [[1050, 978], [1000, 970], [958, 940], [910, 920], [868, 888], [820, 855], [785, 845]]], // B3 sør
-    [0.15, [[958, 940], [985, 885], [1040, 842], [1038, 790]]], // B3 tun
+    [0.2, [[958, 940], [292098.8, 6714362.5], [292106.9, 6714375], [292116.3, 6714385], [292123.8, 6714393.8], [292128.8, 6714402.5], [292131.9, 6714411.3], [292133.8, 6714420], [292135.6, 6714428.8], [292136.3, 6714438.8], [292133.8, 6714447.5], [292127.5, 6714455], [292120, 6714457.5]]], // B3 tun: avlest fra B3-arket, minst 2 m til byggene
     [0.18, [[1135, 820], [1176, 882], [1180, 970], [1160, 1050], [1120, 1108], [1060, 1120], [1030, 1088], [1012, 1042], [1040, 980]]], // B2
     [0.2, [[292421.6, 6714298.7], [292419.7, 6714277.2], [292422.2, 6714260.3], [292420.9, 6714243.6], [292415, 6714231.8], [292414.5, 6714221.2], [292420.8, 6714191.6], [292415.1, 6714167.4], [292408.5, 6714153.2]]], // B1: f_V09 (B04/B05)
     [0.18, [[292472.9, 6714303.6], [292481.3, 6714285.7], [292442.9, 6714156.8]]], // B1: f_V03
@@ -373,7 +373,7 @@ async function main(renderer) {
   // Ett hus: grunnmur helt ned i skråningen, vegger, inntrukne vindusbånd (ramme over og under), tak med utstikk
   function house(K, cx, cz, rot, o) {
     const { L, D, H, roof = 'saltak', wall = M.timber, pitch = 32, floors = Math.max(1, Math.round(H / (3 * m2))), lit = 0.45, ov = 0.7 * m2, balcony = false, setback = false, base = M.plinth, cap = M.roof, roofTop = base, glazed = true } = o;
-    const [lo, hi] = groundSpan(cx, cz, rot, L + 0.5 * m2, D + 0.5 * m2), y0 = o.y0 ?? hi + 0.5 * m2, bot = lo - 2.4 * m2, P = (lx, ly, lz) => { const [x, z] = loc(cx, cz, rot, lx, lz); return [x, ly, z]; };
+    const [lo, hi] = groundSpan(cx, cz, rot, L + 0.5 * m2, D + 0.5 * m2), y0 = o.y0 ?? Math.min(hi, lo + (o.maxPlinth ?? Infinity)) + 0.5 * m2, bot = lo - 2.4 * m2, P = (lx, ly, lz) => { const [x, z] = loc(cx, cz, rot, lx, lz); return [x, ly, z]; };
     footprints.push([cx, cz, Math.max(L, D) * 0.5 + 0.1]);
     box(K, base, L + 0.35 * m2, y0 - bot, D + 0.35 * m2, cx, (y0 + bot) / 2, cz, rot);
     const bodyH = setback ? H - 3 * m2 : H, bandF = setback ? floors - 1 : floors;
@@ -498,8 +498,8 @@ async function main(renderer) {
       house(K, px, pz, rot, { ...o, L: alongL ? o.L / n : o.L, D: alongL ? o.D : o.D / n, balcony: o.balcony && (alongL || i === 0) });
     }
   }
-  const plan = saltak => (K, x0, z0, L, _, [, , , D, brg, t, etg], i) => {
-    const o = { L: L * m2, D: D * m2, wall: walls[i % 3] }, rot = rotOf(brg), [x, z] = clearOfRoad(x0, z0, rot, o.L, o.D, (t === 'b' ? 6 : 3) * m2, -0.05); // arkene er fra 2023: skyv inntil 3 m (blokker 6 m) bort fra veiene i plankartet
+  const plan = (saltak, pad = -0.05) => (K, x0, z0, L, _, [, , , D, brg, t, etg], i) => { // pad: ønsket klaring til veikant (veimasken er allerede ca. 1 m bredere enn veien)
+    const o = { L: L * m2, D: D * m2, wall: walls[i % 3] }, rot = rotOf(brg), [x, z] = clearOfRoad(x0, z0, rot, o.L, o.D, (t === 'b' ? 6 : 3) * m2, pad); // arkene er fra 2023: skyv inntil 3 m (blokker 6 m) bort fra veiene i plankartet
     if (t === 'g' || t === 'c') house(K, x, z, rot, { ...o, H: 2.7 * m2, roof: 'flat', wall: M.darkWood, roofTop: M.sedum, glazed: false });
     else if (t === 'b') stepped(K, x, z, rot, { ...o, H: (etg - 1) * 3 * m2, roof: 'valm', pitch: 22, balcony: true, wall: i % 2 ? M.lime : M.timber }); // parkeringsetasjen ligger i sokkelen
     else if (saltak || t === 'e') stepped(K, x, z, rot, { ...o, H: (t === 's' ? 6.2 : 5.6) * m2, pitch: 33 });
@@ -585,7 +585,7 @@ async function main(renderer) {
     const p = clearOfRoad(x, z, s, 9 * m2, 6 * m2); house(K, ...p, s, { L: 9 * m2, D: 6 * m2, H: 2.6 * m2, wall: M.stone, pitch: 35, lit: 0 }); bake(K, zones.B4.g); zones.B4.torv = p;
   }
   // Trinn 4 – B3: avtrappede rekkehus nederst, leilighetsbygg med valmtak og parkering i sokkelen øverst
-  zone('B3', PLAN.B3, plan(false));
+  zone('B3', PLAN.B3, plan(false, 2 * m2 - 0.05)); // B3: minst 2 m fra veikant (minus margen veimasken allerede har)
   // Trinn 5 – B2 «Havråtunet»: rekkehusklynger og kompakte eneboliger rundt grøntdraget
   zone('B2', PLAN.B2, plan(false));
   { // lys gangbro over grøntdraget, der illustrasjonsplanen for B2 viser den
@@ -661,6 +661,12 @@ async function main(renderer) {
       [292474.9, 6714270.9, 12, 7, 131], [292515.9, 6714252.8, 10, 7, 46], [292535.9, 6714252, 10, 8, 49], [292497, 6714282, 12, 10, 160], [292548, 6714216.8, 9, 6.4, 171.6],
       [292524.7, 6714058, 12, 12, 90], [292527, 6714017.7, 13, 13, 90], [292565.6, 6714069, 16, 10, 90], [292531, 6714133, 11, 9, 90]]
       .forEach(([e, n, L, D, brg], i) => { const [x, z] = toW(e, n), rot = rotOf(brg); if (free(x, z, rot, L * m2, D * m2)) house(K, x, z, rot, { ...dark, L: L * m2, D: D * m2, H: 5.8 * m2, wall: [M.lime, M.greyWood, M.darkWood][i % 3], pitch: 30 }); });
+    // eksisterende bustader rundt og i B4 («Eksisterande bustad» i delfeltarkene, kontrollert mot flyfoto): [Ø, N, L, D, retning]; små bygg er garasjer/uthus
+    [[292278.1, 6714322.3, 9, 8.8, 42.4], [292316.2, 6714410.4, 16.9, 9.5, 37.9], [292331.5, 6714614.5, 10.7, 9.5, 26.6], [292334.3, 6714454.1, 28.8, 13.2, 25.6],
+      [292348.9, 6714394.7, 27.6, 12.5, 119.7], [292384, 6714392.2, 11.3, 7.6, 124.5], [292389.8, 6714555.6, 17.4, 9, 163.5], [292401.1, 6714371, 18, 13, 25.7],
+      [292416.7, 6714356.4, 12.1, 7.2, 23.2], [292423.4, 6714405.3, 6.1, 4.9, 111.8], [292423.5, 6714384.8, 19.2, 7.3, 40.6], [292428, 6714397.8, 5.8, 5.5, 39.1],
+      [292431.3, 6714520.6, 18.3, 12.1, 128.2], [292433.7, 6714413.7, 7.7, 7.3, 120.1], [292440.5, 6714364, 10.3, 10, 132.3], [292444, 6714525.7, 10.3, 7.4, 135]]
+      .forEach(([e, n, L, D, brg], i) => { const [x, z] = toW(e, n), rot = rotOf(brg), small = L * D < 45; if (free(x, z, rot, L * m2, D * m2, 0.3 * m2)) stepped(K, x, z, rot, { ...dark, maxPlinth: 3 * m2, L: L * m2, D: D * m2, H: (small ? 3.2 : 5.8) * m2, wall: [M.greyWood, M.lime, M.darkWood][i % 3], pitch: small ? 25 : 30 }); }); // trappes ned bratte tomter i stedet for høy sokkel
     // felles grøntarealer mellom rekkene, med sandkasse og huske
     for (const [e, n, L, D, brg] of [[292560, 6714351, 40, 12, 95], [292568, 6714440, 11, 13, 90]]) {
       const [x, z] = toW(e, n), rot = rotOf(brg), at = lx => { const [px, pz] = loc(x, z, rot, lx * m2, 0); return [px, groundY(px, pz), pz]; };

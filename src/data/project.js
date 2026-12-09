@@ -153,8 +153,8 @@ export default {
   areas: {
     B1: {
       name: 'Delfelt B1', stage: 'Trinn 1', daa: '15,5 daa', fields: 'B03–B05',
-      lead: 'Østsiden mot Mjåtveitmarka. Småhus med saltak langs terrenget, og første felt som kan bygges fra eksisterende vei.',
-      units: 'Maks 32', bya: '30–45 %', kote: '+37 til +53', types: 'Småhus med saltak',
+      lead: 'Østsiden mot Mjåtveitmarka. Tomannsboliger med saltak langs terrenget, og første felt som kan bygges fra eksisterende vei.',
+      units: 'Maks 32', bya: '30–45 %', kote: '+37 til +53', types: 'Tomannsboliger med saltak',
       freedom: 'Plassering, størrelse og uttrykk på husene er åpent innenfor høyder og utnyttelse.',
       frame: [['Felt', 'B03, B04 og B05'], ['Tilkomst', 'Fra eksisterende vei i Mjåtveitmarka'], ['Høyder', 'Bebyggelsen følger kotene, +37 til +53']],
       outdoor: [['Lek', 'Felles lekeareal i tunet'], ['Gange', 'Turvei mot Mjåtveitmarka og videre inn i planområdet'], ['Parkering', 'På egen tomt eller samlet i tunet']],
@@ -171,8 +171,8 @@ export default {
     },
     B4: {
       name: 'Delfelt B4', stage: 'Trinn 3', daa: '12,0 daa', fields: 'B06–B07, BF06–BF08, BF25',
-      lead: 'Nordøst for hovedveien. Funkis og småhus side om side, rundt det bevarte og restaurerte torvhuset i tørrlødd stein.',
-      units: 'Maks 29', bya: '30–35 %', kote: '+50 til +63', types: 'Funkis og småhus',
+      lead: 'Nordøst for hovedveien. Tomannsboliger, eneboliger og en seksmannsbolig med saltak, rundt det bevarte og restaurerte torvhuset i tørrlødd stein. Eksisterende bolighus i feltet blir stående.',
+      units: 'Maks 29', bya: '30–35 %', kote: '+50 til +63', types: 'Tomannsboliger, eneboliger og seksmannsbolig',
       freedom: 'Stor frihet i hustyper og tak, så lenge torvhuset og kulturmiljøet rundt får rom.',
       frame: [['Felt', 'B06, B07, BF06–BF08 og BF25'], ['Kulturminne', 'Torvhuset i tørrlødd stein bevares og restaureres'], ['Høyder', '+50 til +63']],
       outdoor: [['Lek', 'Nærlek ved torvhuset'], ['Gange', 'Turvei mot Furefjellet og B3'], ['Parkering', 'Innenfor feltene, med egen bildelingsplass ved innkjørselen']],
