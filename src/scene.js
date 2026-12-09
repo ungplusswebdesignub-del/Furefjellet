@@ -96,24 +96,39 @@ async function main(renderer) {
   tg.computeVertexNormals();
   const orthoPx = orthoImg ? pixels(orthoImg, 512) : null;
   const orthoAt = (x, z) => { if (!orthoPx) return null; const px = clamp(((x + S / 2) / S * 512) | 0, 0, 511), py = clamp(((z + S / 2) / S * 512) | 0, 0, 511), i = (py * 512 + px) * 4; return [orthoPx[i], orthoPx[i + 1], orthoPx[i + 2]]; };
-  // Skogbelter: mørk vegetasjon i flyfotoet (ellers grønt i plankartet), glattet til myke flater
-  const FN = 192, forestF = new Float32Array(FN * FN);
+  // Markslag fra flyfotoet (ellers plankartet), glattet til myke flater: skog = mørk vegetasjon, eng = lys grønn (innmark, dalbunn),
+  // bart = grått/brunt (svaberg, lyng, bebygde tomter). Terskler kalibrert mot eng i dalen, kystfuruskog, toppen og Mjåtveitmarka.
+  const FN = 192, forestF = new Float32Array(FN * FN), meadowF = new Float32Array(FN * FN), bareF = new Float32Array(FN * FN);
   {
-    const raw = new Float32Array(FN * FN);
+    const raws = [forestF, meadowF, bareF].map(() => new Float32Array(FN * FN));
     for (let j = 0; j < FN; j++) for (let i = 0; i < FN; i++) {
-      const x = (i + 0.5) / FN * S - S / 2, z = (j + 0.5) / FN * S - S / 2, o = orthoAt(x, z);
-      raw[j * FN + i] = (o ? o[1] >= o[0] && o[1] >= o[2] - 4 && (o[0] + o[1] + o[2]) / 3 < 95 : isGreen(planAt(x, z))) && hAt(x, z) > 2 ? 1 : 0;
+      const x = (i + 0.5) / FN * S - S / 2, z = (j + 0.5) / FN * S - S / 2, o = orthoAt(x, z), k = j * FN + i;
+      if (hAt(x, z) <= 2) continue;
+      if (!o) { raws[0][k] = isGreen(planAt(x, z)) ? 1 : 0; continue; }
+      const lum = (o[0] + o[1] + o[2]) / 3, gr = o[1] - (o[0] + o[2]) / 2;
+      const meadow = gr >= 15 && lum >= 74, bare = gr < 8 && lum >= 84;
+      raws[0][k] = !meadow && !bare && lum < 88 ? 1 : 0; // all mørk vegetasjon er skog, også kroner i skygge (mer blått enn grønt)
+      raws[1][k] = meadow ? 1 : 0;
+      raws[2][k] = bare ? 1 : 0;
     }
-    for (let j = 0; j < FN; j++) for (let i = 0; i < FN; i++) { let s = 0, n = 0; for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) { const a = i + dx, b = j + dy; if (a < 0 || b < 0 || a >= FN || b >= FN) continue; s += raw[b * FN + a]; n++; } forestF[j * FN + i] = s / n; }
+    raws.forEach((raw, r) => { const out = [forestF, meadowF, bareF][r]; for (let j = 0; j < FN; j++) for (let i = 0; i < FN; i++) { let s = 0, n = 0; for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) { const a = i + dx, b = j + dy; if (a < 0 || b < 0 || a >= FN || b >= FN) continue; s += raw[b * FN + a]; n++; } out[j * FN + i] = s / n; } });
   }
   const gridAt = (arr, x, z, n = N) => { const gx = clamp((x + S / 2) / S * n - 0.5, 0, n - 1.001), gy = clamp((z + S / 2) / S * n - 0.5, 0, n - 1.001), x0 = gx | 0, y0 = gy | 0, fx = gx - x0, fy = gy - y0, i = y0 * n + x0; return lerp(lerp(arr[i], arr[i + 1], fx), lerp(arr[i + n], arr[i + n + 1], fx), fy); };
   const forestAt = (x, z) => gridAt(forestF, x, z, FN);
-  // Arkitektmodell-palett: matt kalkstein/bjørk, salvie kun svakt i skogbeltene
+  // Vestlandspalett: frisk eng og innmark, lun kystfuruskog, lyng og lys granitt på toppen og langs sjøen, sand i vika ved Mjåtveitstø
   const cols = new Float32Array(tp.count * 3), c = new THREE.Color();
-  const C = { lime: new THREE.Color(0xd8d2c5), sage: new THREE.Color(0x87947c), seabed: new THREE.Color(0x55665f) };
+  const C = { mid: new THREE.Color(0x748e55), meadow: new THREE.Color(0x8da665), lawn: new THREE.Color(0x99ad76), forest: new THREE.Color(0x476440),
+    heath: new THREE.Color(0x8d8b5f), granite: new THREE.Color(0xbdb8ab), sand: new THREE.Color(0xe2d4ad), seabed: new THREE.Color(0x55665f) };
+  const VIKA = toW(292206, 6714016), bolig = ([r, g, b]) => Math.min(r, g) - b > 60; // gule boligfelt i plankartet: hager rundt de nye husene
   for (let i = 0; i < tp.count; i++) {
-    const x = tp.getX(i), z = tp.getZ(i), hm = hAt(x, z);
-    c.copy(C.lime).lerp(C.sage, smoothstep(forestAt(x, z), 0.2, 0.75) * 0.62);
+    const x = tp.getX(i), z = tp.getZ(i), hm = hAt(x, z), bare = smoothstep(gridAt(bareF, x, z, FN), 0.3, 0.7);
+    const top = smoothstep(hm, 72, 92), shore = 1 - smoothstep(hm, 1.4, 4.5), vika = 1 - smoothstep(Math.hypot(x - VIKA[0], z - VIKA[1]), 1.2, 2.4);
+    c.copy(C.mid).lerp(C.meadow, smoothstep(gridAt(meadowF, x, z, FN), 0.2, 0.6));
+    c.lerp(C.lawn, bare * (1 - top) * 0.85); // bebygde tomter og hager (Mjåtveitmarka, eksisterende hus)
+    if (bolig(planAt(x, z))) c.lerp(C.lawn, 0.55);
+    c.lerp(C.forest, smoothstep(forestAt(x, z), 0.25, 0.75));
+    c.lerp(C.heath, top * (0.45 + 0.4 * bare)); // lyng og mose mot snaufjellet
+    c.lerp(vika > 0 ? C.sand : C.granite, shore * (vika > 0 ? Math.max(vika, 0.6) : 0.8));
     if (hm < 0.25) c.copy(C.seabed);
     cols.set([c.r, c.g, c.b], i * 3);
   }
@@ -150,12 +165,14 @@ async function main(renderer) {
       .replace('#include <color_fragment>', `#include <color_fragment>
       float land = smoothstep(0.6, 1.2, vH);
       // lys granitt med lagdelt steinstruktur i bratte skrenter
-      float rock = smoothstep(0.2, 0.34, 1.0 - vTN.y) * land;
+      float rock = max(smoothstep(0.24, 0.4, 1.0 - vTN.y), smoothstep(86.0, 100.0, vH) * smoothstep(0.46, 0.62, fbm(vTW.xz * 1.7))) * land; // skrenter og svaberg på toppen
       if (rock > 0.0) { // steinstruktur bare i skrentene: sparer tre teksturoppslag på flatene (MSAA kjører denne flere ganger per piksel)
         float g1 = fbm(vTW.xz * 6.0), g2 = fbm(vTW.xz * 31.0), strata = fbm(vec2(vTW.y * 22.0, (vTW.x + vTW.z) * 1.6));
-        diffuseColor.rgb = mix(diffuseColor.rgb, ${lin(0xbdb8ad)} * (0.74 + 0.28 * g1 + 0.22 * g2) * (0.84 + 0.32 * strata), rock);
+        diffuseColor.rgb = mix(diffuseColor.rgb, mix(${lin(0xaea99d)}, ${lin(0x6f7c4e)}, smoothstep(0.5, 0.72, g2) * 0.7) * (0.74 + 0.28 * g1 + 0.22 * g2) * (0.84 + 0.32 * strata), rock); // lys kystgranitt med mose/lyng i sprekkene
       }
       diffuseColor.rgb *= 0.96 + 0.08 * fbm(vTW.xz * 70.0);
+      float canopy = (1.0 - smoothstep(0.08, 0.17, diffuseColor.r)) * land * (1.0 - rock); // mørk skogbunn: spraglete kroner, så skogen ikke leses som skygge
+      diffuseColor.rgb *= mix(1.0, (0.8 + 0.4 * fbm(vTW.xz * 5.0)) * (0.7 + 0.6 * smoothstep(0.35, 0.65, fbm(vTW.xz * 38.0))), canopy);
       if (uPlanK > 0.001) { // plankartet, dempet til å kle kalksteinen – av i Oversikt og Fjordutsikt
       vec3 pc = texture2D(uPlan, vPU).rgb;
       float lum = dot(pc, vec3(0.299, 0.587, 0.114));
@@ -237,10 +254,11 @@ async function main(renderer) {
     timber: std(0xc69768, 0.72), lime: std(0xeae5dc, 0.82), stone: std(0x8d877c, 0.96),
     roof: std(0x394247, 0.68, { metalness: 0.2 }), plinth: std(0x595650, 0.92), rail: std(0xb9c0c1, 0.35, { metalness: 0.4 }),
     glass: std(warm.color, warm.roughness, { metalness: warm.metalness }), glassLit: std(warm.color, warm.roughness, { metalness: warm.metalness, emissive: 0xffbd73, emissiveIntensity: 0 }),
-    paving: std(0xaaa599, 0.95, { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), lawn: std(0x87947c, 1, { polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }),
+    paving: std(0xaaa599, 0.95, { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), lawn: std(0x8ea669, 1, { polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }),
     deck: std(0x9c8a70, 0.85),
+    blackWood: std(0x2e3133, 0.84), warmWood: std(0xa9774c, 0.7), glassRail: std(0xbfd3d6, 0.08, { metalness: 0.35 }), // nye boliger: sortbeiset/koksgrå, varmt tre (kebony), glassrekkverk
     greyWood: std(0xb3aa9a, 0.86), darkWood: std(0x4a4540, 0.88), sand: std(0xe2d3ad, 1, { polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
-    sedum: std(0x7f8c5c, 1), tarmac: std(0x5d6264, 0.92, { polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
+    sedum: std(0x73865a, 1), tarmac: std(0x5d6264, 0.92, { polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
     future: std(0xffffff, 0.6, { transparent: true, opacity: 0.14, depthWrite: false }), path: std(0xb7a58a, 1),
     lamp: new THREE.MeshStandardMaterial({ color: 0x4a4e50, emissive: 0xffbd73, emissiveIntensity: 0, roughness: 0.5 })
   };
@@ -370,15 +388,47 @@ async function main(renderer) {
       box(K, rng() < lit ? M.glassLit : M.glass, alongZ ? 0.1 * m2 : w - 0.2 * m2, 1.5 * m2, alongZ ? w - 0.2 * m2 : 0.1 * m2, x, yy, z, rot);
     }
   }
-  // Ett hus: grunnmur helt ned i skråningen, vegger, inntrukne vindusbånd (ramme over og under), tak med utstikk
+  // Moderne fasade (nye boliger i B1–B4): store glassfelt med slank ramme, flush med veggen. Front (−z): gulv-til-tak i stueetasjen
+  // (alle etasjer i leilighetsbygg), vindusbånd med hjørnevindu over; bakside og gavler: færre, liggende vinduer
+  function modernGlaze(K, P, rot, L, D, y0, floors, { lit, wall, apt }) {
+    const frame = wall === M.blackWood ? M.warmWood : M.blackWood;
+    const pane = (lx, ly, lz, w, h, gable) => { // gable: på kortveggen (x = ±L/2)
+      const [x, y, z] = P(lx, ly, lz), [gx, , gz] = P(lx + (gable ? Math.sign(lx) * 0.04 * m2 : 0), ly, lz + (gable ? 0 : Math.sign(lz) * 0.04 * m2));
+      box(K, frame, gable ? 0.05 * m2 : w + 0.22 * m2, h + 0.22 * m2, gable ? w + 0.22 * m2 : 0.05 * m2, x, y, z, rot);
+      box(K, rng() < lit ? M.glassLit : M.glass, gable ? 0.05 * m2 : w, h, gable ? w : 0.05 * m2, gx, y, gz, rot);
+    };
+    const fz = -(D / 2 + 0.02 * m2), bz = D / 2 + 0.02 * m2, gx = L / 2 + 0.02 * m2;
+    for (let f = 0; f < floors; f++) {
+      const yb = y0 + f * 3 * m2, side = f % 2 ? -1 : 1;
+      if (f === 0 || apt) { const len = L * 0.84, n = Math.max(1, Math.round(len / (3.4 * m2))), w = len / n - 0.35 * m2; for (let k = 0; k < n; k++) pane(-len / 2 + (k + 0.5) * len / n, yb + 1.4 * m2, fz, w, 2.3 * m2); }
+      else { const w = L * 0.56, d = Math.min(D * 0.3, 3 * m2); pane(side * (L / 2 - w / 2 - 0.12 * m2), yb + 1.65 * m2, fz, w, 1.35 * m2); pane(side * gx, yb + 1.65 * m2, -D / 2 + d / 2 + 0.12 * m2, d, 1.35 * m2, true); } // vindusbånd + hjørnevindu
+      if (apt) { const len = L * 0.84, n = Math.max(1, Math.round(len / (3.4 * m2))), w = len / n - 0.9 * m2; for (let k = 0; k < n; k++) pane(-len / 2 + (k + 0.5) * len / n, yb + 1.55 * m2, bz, w, 1.5 * m2); } // leiligheter: vinduer i hele baksiden
+      else { const bw = Math.min(L * 0.24, 2.8 * m2); for (const sx of [-1, 1]) pane(sx * L * 0.24, yb + 1.6 * m2, bz, bw, 1.25 * m2); }
+      if (L > 5 * m2) pane(-side * gx, yb + (f ? 1.65 : 1.4) * m2, D * 0.14, Math.min(D * 0.3, 2.6 * m2), (f ? 1.3 : 2.2) * m2, true);
+    }
+  }
+  // moderne balkonger: hjørnebalkonger med glassrekkverk på leilighetsbygg, ellers treterrasse ved stua og en balkong over
+  function modernBalcony(K, P, rot, L, D, y0, floors, apt) {
+    const slab = (lx, lz, w, d, y, rail) => {
+      const [x, , z] = P(lx, 0, lz); box(K, apt ? M.lime : M.warmWood, w, 0.22 * m2, d, x, y, z, rot);
+      if (!rail) return;
+      const [rx, , rz] = P(lx, 0, lz - d / 2); box(K, M.glassRail, w, 1.0 * m2, 0.05 * m2, rx, y + 0.6 * m2, rz, rot);
+      const [sx, , sz] = P(lx + Math.sign(lx || 1) * w / 2, 0, lz); box(K, M.glassRail, 0.05 * m2, 1.0 * m2, d, sx, y + 0.6 * m2, sz, rot);
+    };
+    if (apt) { for (let f = 1; f < floors; f++) for (const sx of [-1, 1]) slab(sx * (L / 2 - 1.4 * m2), -(D / 2 + 0.95 * m2), 3.4 * m2, 1.9 * m2, y0 + f * 3 * m2, true); return; }
+    slab(0, -(D / 2 + 1.3 * m2), L * 0.75, 2.6 * m2, y0 - 0.1 * m2, false);
+    if (floors > 1) slab(-(L * 0.24), -(D / 2 + 0.8 * m2), L * 0.42, 1.6 * m2, y0 + 3 * m2, true);
+  }
+  // Ett hus: grunnmur helt ned i skråningen, vegger, inntrukne vindusbånd (ramme over og under), tak med utstikk. modern: nye boliger (stramme tak, store glassfelt)
   function house(K, cx, cz, rot, o) {
-    const { L, D, H, roof = 'saltak', wall = M.timber, pitch = 32, floors = Math.max(1, Math.round(H / (3 * m2))), lit = 0.45, ov = 0.7 * m2, balcony = false, setback = false, base = M.plinth, cap = M.roof, roofTop = base, glazed = true } = o;
+    const { modern = false, L, D, H, roof = 'saltak', wall = M.timber, pitch = 32, floors = Math.max(1, Math.round(H / (3 * m2))), lit = 0.45, ov = modern ? 0.1 * m2 : 0.7 * m2, balcony = false, setback = false, base = M.plinth, cap = M.roof, roofTop = base, glazed = true } = o;
     const [lo, hi] = groundSpan(cx, cz, rot, L + 0.5 * m2, D + 0.5 * m2), y0 = o.y0 ?? Math.min(hi, lo + (o.maxPlinth ?? Infinity)) + 0.5 * m2, bot = lo - 2.4 * m2, P = (lx, ly, lz) => { const [x, z] = loc(cx, cz, rot, lx, lz); return [x, ly, z]; };
     footprints.push([cx, cz, Math.max(L, D) * 0.5 + 0.1]);
     box(K, base, L + 0.35 * m2, y0 - bot, D + 0.35 * m2, cx, (y0 + bot) / 2, cz, rot);
     const bodyH = setback ? H - 3 * m2 : H, bandF = setback ? floors - 1 : floors;
     box(K, wall, L, bodyH, D, cx, y0 + bodyH / 2, cz, rot);
-    if (glazed) for (let f = 0; f < bandF; f++) {
+    if (glazed && modern) modernGlaze(K, P, rot, L, D, y0, bandF, { lit, wall, apt: o.apt });
+    else if (glazed) for (let f = 0; f < bandF; f++) {
       const y = y0 + f * 3 * m2 + 1.5 * m2;
       for (const sgn of [-1, 1]) {
         windows(K, P, rot, y, L * 0.82, sgn * (D / 2 + 0.01 * m2), lit);
@@ -386,36 +436,41 @@ async function main(renderer) {
         if (L > 7 * m2) windows(K, P, rot, y, D * 0.42, sgn * (L / 2 + 0.01 * m2), lit, true);
       }
     }
-    if (balcony) for (let f = 1; f <= bandF - 1; f++) { // utkragede, gjennomgående balkongbånd mot dalsiden
+    if (balcony && modern) modernBalcony(K, P, rot, L, D, y0, bandF, o.apt);
+    else if (balcony) for (let f = 1; f <= bandF - 1; f++) { // utkragede, gjennomgående balkongbånd mot dalsiden
       const y = y0 + f * 3 * m2 + 0.35 * m2, [x, , z] = P(0, 0, -(D / 2 + 0.9 * m2)); box(K, M.lime, L + 0.5 * m2, 0.28 * m2, 1.8 * m2, x, y, z, rot);
       const [rx, , rz] = P(0, 0, -(D / 2 + 1.75 * m2)); box(K, M.rail, L + 0.5 * m2, 0.8 * m2, 0.08 * m2, rx, y + 0.54 * m2, rz, rot);
     }
     const top = y0 + bodyH;
     const prism = pts => new THREE.ExtrudeGeometry(new THREE.Shape(pts.map(([a, b]) => new THREE.Vector2(a, b))), { depth: L, bevelEnabled: false }).translate(0, 0, -L / 2).rotateY(Math.PI / 2);
     if (roof === 'saltak') {
-      const p = pitch * Math.PI / 180, hw = D / 2 + ov, rh = (D / 2) * Math.tan(p), t = 0.3 * m2, sl = hw / Math.cos(p);
+      const p = pitch * Math.PI / 180, hw = D / 2 + ov, rh = (D / 2) * Math.tan(p), t = (modern ? 0.16 : 0.3) * m2, sl = hw / Math.cos(p);
       for (const sgn of [-1, 1]) { const [x, y, z] = P(0, top + rh - (hw / 2) * Math.tan(p) + t / 2, sgn * hw / 2); box(K, cap, L + 2 * ov, t, sl, x, y, z, rot, sgn * p); }
       put(K, wall, prism([[-D / 2, 0], [D / 2, 0], [0, rh]]), cx, top, cz, rot);
+      if (modern && glazed && rh > 1.6 * m2) for (const sx of [-1, 1]) { const [x, y, z] = P(sx * (L / 2 + 0.03 * m2), top + rh * 0.36, 0); box(K, rng() < lit ? M.glassLit : M.glass, 0.05 * m2, rh * 0.55, D * 0.2, x, y, z, rot); } // høyt, smalt gavlvindu
     } else if (roof === 'pult') {
-      const q = 10 * Math.PI / 180, rise = D * Math.tan(q), t = 0.3 * m2;
+      const q = (modern ? 12 : 10) * Math.PI / 180, rise = D * Math.tan(q), t = (modern ? 0.18 : 0.3) * m2;
       put(K, wall, prism([[-D / 2, 0], [D / 2, 0], [D / 2, rise]]), cx, top, cz, rot);
-      const [x, y, z] = P(0, top + rise / 2 + t / 2, 0); box(K, cap, L + 2 * ov, t, (D + 2 * ov) / Math.cos(q), x, y, z, rot, -q);
+      const [x, y, z] = P(0, top + rise / 2 + t / 2, 0); box(K, cap, L + 2 * ov, t, (D + 2 * ov) / Math.cos(q), x, y, z, rot, q); // høy side mot −z, som prismet
     } else if (roof === 'valm') { // pyramideformet valmtak, som på de nesten kvadratiske leilighetsbyggene i B3
       const rh = Math.min(L, D) / 2 * Math.tan(pitch * Math.PI / 180);
       put(K, cap, new THREE.ConeGeometry(Math.SQRT1_2, 1, 4, 1).rotateY(Math.PI / 4).scale(L + 2 * ov, rh, D + 2 * ov), cx, top + rh / 2, cz, rot);
     } else {
       const crown = (w, d, x, y, z) => { // stram gesims med nedfelt takflate
-        box(K, cap, w + 0.5 * m2, 0.22 * m2, d + 0.5 * m2, x, y + 0.11 * m2, z, rot);
-        box(K, roofTop, w - 0.8 * m2, 0.16 * m2, d - 0.8 * m2, x, y + 0.28 * m2, z, rot);
+        const e = modern ? 0.12 * m2 : 0.5 * m2, ins = modern ? 0.5 * m2 : 0.8 * m2;
+        box(K, cap, w + e, (modern ? 0.32 : 0.22) * m2, d + e, x, y + (modern ? 0.16 : 0.11) * m2, z, rot);
+        box(K, roofTop, w - ins, 0.16 * m2, d - ins, x, y + (modern ? 0.3 : 0.28) * m2, z, rot);
       };
       crown(L, D, cx, top, cz);
       if (setback) { // inntrukket toppetasje med egen gesims og takterrasse foran
         const sL = L * 0.7, sD = D * 0.64, [x, , z] = P(-L * 0.08, 0, D * 0.14);
-        box(K, wall === M.lime ? M.timber : M.lime, sL, 2.9 * m2, sD, x, top + 1.65 * m2, z, rot);
+        const tw = modern ? (wall === M.blackWood ? M.warmWood : M.blackWood) : wall === M.lime ? M.timber : M.lime;
+        box(K, tw, sL, 2.9 * m2, sD, x, top + 1.65 * m2, z, rot);
         const Q = (lx, ly, lz) => { const [a, b] = loc(x, z, rot, lx, lz); return [a, ly, b]; };
-        for (const sgn of [-1, 1]) windows(K, Q, rot, top + 1.65 * m2, sL * 0.86, sgn * (sD / 2 + 0.01 * m2), lit);
+        if (modern) modernGlaze(K, Q, rot, sL, sD, top + 0.2 * m2, 1, { lit, wall: tw, apt: true });
+        else for (const sgn of [-1, 1]) windows(K, Q, rot, top + 1.65 * m2, sL * 0.86, sgn * (sD / 2 + 0.01 * m2), lit);
         crown(sL + 0.6 * m2, sD + 0.6 * m2, x, top + 3.1 * m2, z);
-        const [rx, , rz] = P(0, 0, -(D / 2)); box(K, M.rail, L, 0.8 * m2, 0.08 * m2, rx, top + 0.62 * m2, rz, rot);
+        const [rx, , rz] = P(0, 0, -(D / 2)); box(K, modern ? M.glassRail : M.rail, L, 0.8 * m2, (modern ? 0.05 : 0.08) * m2, rx, top + 0.62 * m2, rz, rot);
       }
     }
     return [lo, hi];
@@ -439,7 +494,7 @@ async function main(renderer) {
     const bx = new THREE.Box3().setFromObject(g), ctr = bx.getCenter(new THREE.Vector3()), size = bx.getSize(new THREE.Vector3());
     zones[id] = { g, ctr, r: Math.max(size.x, size.z) * 0.6 + 0.4, top: new THREE.Vector3(ctr.x, bx.max.y + 0.6, ctr.z), mats: [] };
   }
-  const walls = [M.timber, M.lime, M.timber];
+  const walls = [M.blackWood, M.warmWood, M.lime]; // nye boliger: sortbeiset, varmt tre og lyse flater
   const BH_POLY = [[292318.9, 6714371.5], [292311.5, 6714353.5], [292299.8, 6714330.8], [292289.1, 6714311.2], [292275.7, 6714290.8], [292270.9, 6714282.8], [292289.4, 6714275.7], [292301.3, 6714273.1], [292313.5, 6714274.5],
     [292324.5, 6714277.5], [292329.8, 6714281.6], [292332.2, 6714285.8], [292359.5, 6714331.8], [292367.2, 6714344.8], [292367.5, 6714348], [292356.9, 6714354.3], [292329.1, 6714366.9]]; // SOSI 17018 Alt. 2, flate BH
   const BH_PARK = [[292319.7, 6714390.9], [292379.1, 6714364.5], [292373.3, 6714347.6], [292319, 6714373.2]];
@@ -499,11 +554,13 @@ async function main(renderer) {
     }
   }
   const plan = (saltak, pad = -0.05) => (K, x0, z0, L, _, [, , , D, brg, t, etg], i) => { // pad: ønsket klaring til veikant (veimasken er allerede ca. 1 m bredere enn veien)
-    const o = { L: L * m2, D: D * m2, wall: walls[i % 3] }, rot = rotOf(brg), [x, z] = clearOfRoad(x0, z0, rot, o.L, o.D, (t === 'b' ? 6 : 3) * m2, pad); // arkene er fra 2023: skyv inntil 3 m (blokker 6 m) bort fra veiene i plankartet
-    if (t === 'g' || t === 'c') house(K, x, z, rot, { ...o, H: 2.7 * m2, roof: 'flat', wall: M.darkWood, roofTop: M.sedum, glazed: false });
-    else if (t === 'b') stepped(K, x, z, rot, { ...o, H: (etg - 1) * 3 * m2, roof: 'valm', pitch: 22, balcony: true, wall: i % 2 ? M.lime : M.timber }); // parkeringsetasjen ligger i sokkelen
-    else if (saltak || t === 'e') stepped(K, x, z, rot, { ...o, H: (t === 's' ? 6.2 : 5.6) * m2, pitch: 33 });
-    else stepped(K, x, z, rot, { ...o, H: (6 + (i % 3) * 0.3) * m2, roof: 'flat' }); // ulike høyder, så tettstilte klyngehus ikke får sammenfallende takflater
+    const up = slopeAz(x0, z0), r0 = rotOf(brg), rot = -Math.sin(r0) * Math.sin(up) - Math.cos(r0) * Math.cos(up) > 0 ? r0 + Math.PI : r0; // stuefasaden (−z) vender ned mot dalen
+    const o = { L: L * m2, D: D * m2, wall: walls[i % 3], modern: true }, [x, z] = clearOfRoad(x0, z0, rot, o.L, o.D, (t === 'b' ? 6 : 3) * m2, pad); // arkene er fra 2023: skyv inntil 3 m (blokker 6 m) bort fra veiene i plankartet
+    if (t === 'g' || t === 'c') house(K, x, z, rot, { ...o, H: 2.7 * m2, roof: 'flat', wall: i % 2 ? M.blackWood : M.warmWood, roofTop: M.sedum, glazed: false }); // sedumtak på garasjer og carporter
+    else if (t === 'b') stepped(K, x, z, rot, { ...o, H: (etg - 1) * 3 * m2, roof: 'flat', setback: true, apt: true, balcony: true, roofTop: M.sedum, wall: i % 2 ? M.lime : M.warmWood }); // inntrukket toppetasje og hjørnebalkonger; parkering i sokkelen
+    else if (saltak || t === 's') stepped(K, x, z, rot, { ...o, H: (t === 's' ? 6.2 : 5.8) * m2, pitch: 38, balcony: true }); // stramt saltak uten utstikk (B1 og B4 har saltak etter planen)
+    else if (t === 'e' && i % 2 === 0) stepped(K, x, z, rot, { ...o, H: (6 + (i % 3) * 0.3) * m2, roof: 'flat', balcony: true, roofTop: i % 4 ? M.plinth : M.sedum }); // flatt tak, store glassfelt
+    else stepped(K, x, z, rot, { ...o, H: (5.8 + (i % 3) * 0.3) * m2, roof: 'pult', balcony: true }); // pulttak, ulike høyder så tettstilte rekker ikke får sammenfallende takflater
   };
   // Trinn 1 – B1 (B03–B05): tomannsboliger med saltak parvis rundt felles garasjer langs internveiene
   zone('B1', PLAN.B1, plan(true));
@@ -706,9 +763,9 @@ async function main(renderer) {
     // indeksert: kulene deler hjørnepunkter, ~5× færre verteksberegninger per tre (trærne er den tyngste delen av bildet)
     const tree = (hex, balls) => mergeVertices(mergeGeometries([vc(new THREE.CylinderGeometry(0.007, 0.012, 0.2, 5).translate(0, 0.1, 0), 0x3a332b), ...balls.map(([r, x, y, z]) => vc(new THREE.IcosahedronGeometry(r, 2).translate(x, y, z), hex))]));
     const kinds = [
-      tree(0x4e624b, [[0.1, 0, 0.25, 0], [0.075, 0.05, 0.31, 0.02], [0.07, -0.05, 0.3, -0.03], [0.062, 0, 0.37, 0]]),
-      tree(0x62735b, [[0.095, -0.015, 0.24, 0], [0.08, 0.05, 0.27, -0.03], [0.072, 0, 0.33, 0.025]]),
-      tree(0x425441, [[0.082, 0, 0.23, 0], [0.066, 0.012, 0.32, 0], [0.047, 0, 0.4, 0.008]]) // høyere, smalere furu
+      tree(0x4a7339, [[0.1, 0, 0.25, 0], [0.075, 0.05, 0.31, 0.02], [0.07, -0.05, 0.3, -0.03], [0.062, 0, 0.37, 0]]),
+      tree(0x5c8142, [[0.095, -0.015, 0.24, 0], [0.08, 0.05, 0.27, -0.03], [0.072, 0, 0.33, 0.025]]),
+      tree(0x355a33, [[0.082, 0, 0.23, 0], [0.066, 0.012, 0.32, 0], [0.047, 0, 0.4, 0.008]]) // høyere, smalere furu
     ];
     const treeMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96 });
     const lists = [[], [], []];
@@ -930,9 +987,9 @@ async function main(renderer) {
   // Sommersol på Frekhaug (60,5° N): [klokke, kompassretning °, høyde over horisonten °]. Sol i sør ca. kl. 13:20 (sommertid).
   const SUN = [[8, 80, 19], [10.5, 120, 36], [13.3, 180, 52], [16, 238, 40], [19.5, 288, 15], [21, 306, 5], [22, 318, 1]];
   const sunAt = hr => { let i = 1; while (i < SUN.length - 1 && hr > SUN[i][0]) i++; const a = SUN[i - 1], b = SUN[i], t = clamp((hr - a[0]) / (b[0] - a[0]), 0, 1); return [lerp(a[1], b[1], t) * rad, lerp(a[2], b[2], t) * rad]; };
-  const SK = [[8, 0xd6e0f2, 2.0], [10, 0xfff0dc, 2.8], [13, 0xfff0d6, 3.1], [17, 0xffd9a8, 2.9], [19.5, 0xffbb84, 2.4], [21, 0xffb47c, 1.1], [21.6, 0xffa66e, 0.6]].map(([h, cc, i]) => [h, new THREE.Color(cc), i]); // kveld i rav, ikke rødoransje: rødt lys på kalkstein blir laksrosa
+  const SK = [[8, 0xd6e0f2, 2.0], [10, 0xfff0dc, 2.9], [13, 0xffefd2, 3.25], [17, 0xffd9a8, 2.95], [19.5, 0xffbb84, 2.4], [21, 0xffb47c, 1.1], [21.6, 0xffa66e, 0.6]].map(([h, cc, i]) => [h, new THREE.Color(cc), i]); // kveld i rav, ikke rødoransje: rødt lys på kalkstein blir laksrosa
   const sunKey = (hr, out) => { if (hr <= SK[0][0]) { out.copy(SK[0][1]); return SK[0][2]; } for (let i = 1; i < SK.length; i++) if (hr <= SK[i][0]) { const a = SK[i - 1], b = SK[i], t = (hr - a[0]) / (b[0] - a[0]); out.lerpColors(a[1], b[1], t); return lerp(a[2], b[2], t); } out.copy(SK[SK.length - 1][1]); return SK[SK.length - 1][2]; };
-  const moonC = new THREE.Color(0x7b9be0), hemiN = new THREE.Color(0x5c8c9c), hemiGD = new THREE.Color(0x3b4a3a), hemiGN = new THREE.Color(0x1a2630), white = new THREE.Color(0xffffff), tmpC = new THREE.Color();
+  const moonC = new THREE.Color(0x7b9be0), hemiN = new THREE.Color(0x5c8c9c), hemiGD = new THREE.Color(0x46573a), hemiGN = new THREE.Color(0x1a2630), white = new THREE.Color(0xffffff), tmpC = new THREE.Color();
   const fogC = [new THREE.Color(0x12232a), new THREE.Color(0x0a121a)], skyT = [new THREE.Color(0x6288b8), new THREE.Color(0x0a1734)], skyH = [new THREE.Color(0xc9c2b2), new THREE.Color(0x2b4674)], hillC = [new THREE.Color(0x30494c), new THREE.Color(0x0a1526)];
   const wShal = [new THREE.Color(0x3d6e72), new THREE.Color(0x1f4150)], wDeep = [new THREE.Color(0x13303c), new THREE.Color(0x0b1f2d)];
   const dayDir = new THREE.Vector3(), moonDir = new THREE.Vector3(-17, 12, 7).normalize();
@@ -945,7 +1002,7 @@ async function main(renderer) {
     // sol -> måne byttes mens lyset er nær null: oransje og blått blandet lineært gir rosa terreng i skumringen
     sun.color.lerpColors(tmpC, moonC, smoothstep(n, 0.5, 0.75)); sun.intensity = inten * 0.82 * (1 - smoothstep(n, 0.3, 0.6)) + 1.1 * smoothstep(n, 0.65, 1);
     // blåtime: kjølig, nøytral fyll fra kl. 20 så de tente vinduene bærer
-    hemi.color.copy(tmpC).lerp(white, 0.55).lerp(hemiN, Math.max(n, smoothstep(hr, 20, 21.6) * 0.6)); hemi.groundColor.lerpColors(hemiGD, hemiGN, n); hemi.intensity = lerp(0.62, 0.75, n);
+    hemi.color.copy(tmpC).lerp(white, 0.55).lerp(hemiN, Math.max(n, smoothstep(hr, 20, 21.6) * 0.6)); hemi.groundColor.lerpColors(hemiGD, hemiGN, n); hemi.intensity = lerp(0.66, 0.75, n);
     scene.environment = n < 0.5 ? envDay : envNight;
     const ke = lerp(0.6, 1, smoothstep(dayDir.y, 0.15, 0.65)) * (0.55 + 0.45 * Math.abs(1 - 2 * n));
     envMats.forEach(e => { e[0].envMapIntensity = e[1] * ke; });
