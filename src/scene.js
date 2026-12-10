@@ -173,17 +173,18 @@ async function main(renderer) {
       diffuseColor.rgb *= 0.96 + 0.08 * fbm(vTW.xz * 70.0);
       float canopy = (1.0 - smoothstep(0.08, 0.17, diffuseColor.r)) * land * (1.0 - rock); // mørk skogbunn: spraglete kroner, så skogen ikke leses som skygge
       diffuseColor.rgb *= mix(1.0, (0.8 + 0.4 * fbm(vTW.xz * 5.0)) * (0.7 + 0.6 * smoothstep(0.35, 0.65, fbm(vTW.xz * 38.0))), canopy);
-      if (uPlanK > 0.001) { // plankartet, dempet til å kle kalksteinen – av i Oversikt og Fjordutsikt
-      vec3 pc = texture2D(uPlan, vPU).rgb;
+      if (uPlanK > 0.001) { // plankartet som lett tone og tynne grenselinjer oppå det grønne terrenget – aldri grått eller beige
+      vec3 pc = texture2D(uPlan, vPU).rgb, base = diffuseColor.rgb;
       float lum = dot(pc, vec3(0.299, 0.587, 0.114));
       float green = smoothstep(0.03, 0.12, pc.g - max(pc.r, pc.b) * 0.9);
       float yellow = smoothstep(0.12, 0.35, min(pc.r, pc.g) - pc.b);
-      vec3 soft = mix(vec3(lum), pc, 0.35) * 0.55 + diffuseColor.rgb * 0.42;
-      soft = mix(soft, ${lin(0xcdb98e)} * (0.7 + 0.35 * lum), yellow * 0.75);
-      soft = mix(soft, ${lin(0x839a79)} * (0.65 + 0.5 * lum), green * 0.8);
-      vec3 plan = mix(soft, mix(diffuseColor.rgb * 0.82, ${lin(0x87947c)} * (0.66 + 0.4 * lum), green), uGreen); // grønt-lag: bare grønnstrukturen i farger
-      plan = mix(plan, diffuseColor.rgb * (0.7 + 0.18 * lum), uRoad);  // veg-lag: rolig grunn, 3D-veiene løftes frem
-      diffuseColor.rgb = mix(diffuseColor.rgb, plan, uPlanK * land);
+      vec3 lush = base * vec3(0.86, 1.14, 0.8);
+      vec3 plan = base * (1.0 + 0.16 * yellow);                       // byggeområdene litt lysere
+      plan = mix(plan, lush, green * 0.45);                            // grønnstrukturen litt friskere
+      plan *= 1.0 - 0.3 * (1.0 - smoothstep(0.1, 0.28, lum));          // plangrenser som hårfine linjer
+      plan = mix(plan, mix(base * 0.9, lush * 1.08, green), uGreen);   // grønt-lag: grønnstrukturen trer frem
+      plan = mix(plan, base * 0.9, uRoad);                             // veg-lag: litt roligere grunn, 3D-veiene løftes frem
+      diffuseColor.rgb = mix(base, plan, uPlanK * land);
       }
       // CNC-freste koter: hver 2. m fint, hver 10. m tydelig, aldri under vann
       float k2 = iso(vH, 2.0, 1.0), k10 = iso(vH, 10.0, 1.7);
