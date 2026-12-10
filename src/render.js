@@ -114,7 +114,7 @@ export function page(has) {
   <section class="closing" id="kontakt" aria-labelledby="kontaktTitle">
     <div class="closing-head"><h2 class="display" id="kontaktTitle">Prosjektinformasjon og innspill</h2></div>
     <div class="closing-grid">
-      <div class="closing-info">${p.closing.map(([t, txt]) => `<article class="ex-card"><span class="ex-tag">Eksempeltekst – forslag til innhold</span><h3>${esc(t)}</h3>${txt.map(s => `<p>${esc(s)}</p>`).join('')}</article>`).join('')}</div>
+      <div class="closing-info">${p.closing.map(([t, txt]) => `<article class="ex-card"><h3>${esc(t)}</h3>${txt.map(s => `<p>${esc(s)}</p>`).join('')}</article>`).join('')}</div>
       <div class="panel glass">
         <h3 class="panel-title">${esc(c.title)}</h3>
         <p class="form-intro">${esc(c.intro)}</p>
@@ -143,10 +143,10 @@ export function page(has) {
 
 <footer class="footer">
   <div class="foot-grid">
-    <div><p class="foot-brand">${logoMark()}<span>${esc(p.name)}<small>${esc(LOGO_SUB)}</small></span></p><p class="dim">${esc(p.plan)}</p><p class="foot-about">Eksempeltekst: Furefjellet er et langsiktig stedsutviklingsprosjekt på Frekhaug i Alver, der nye tun skal bygges etappevis med kystfuruskogen og sjøen som ramme.</p></div>
+    <div><p class="foot-brand">${logoMark()}<span>${esc(p.name)}<small>${esc(LOGO_SUB)}</small></span></p><p class="dim">${esc(p.plan)}</p><p class="foot-about">Furefjellet er et langsiktig stedsutviklingsprosjekt på Frekhaug i Alver, der nye tun skal bygges etappevis med kystfuruskogen og sjøen som ramme.</p></div>
     <nav aria-label="Hurtiglenker"><p class="foot-h">Hurtiglenker</p><ul>${[...ch, ['galleri', 'Steder og skisser'], ['kontakt', 'Innspill']].map(([id, t]) => `<li><a href="#${id}">${esc(t)}</a></li>`).join('')}</ul></nav>
     <div><p class="foot-h">Plandokumenter</p><ul>${docs.length ? docs.map(d => `<li><a href=".${d.src}" target="_blank" rel="noopener">${esc(d.title)}</a></li>`).join('') : '<li class="dim">Legges ut når de er klare</li>'}</ul></div>
-    <div><p class="foot-h">Kontakt <span class="ex-tag">Eksempel</span></p><p>${c.address.map(esc).join('<br>')}<br>${c.phone ? `<a href="tel:${esc(c.phone.replace(/\s/g, ''))}">${esc(c.phone)}</a><br>` : ''}<a href="mailto:${esc(c.email)}">${esc(c.email)}</a></p><p class="dim foot-small">Kontaktinformasjonen er et eksempel og kan endres.</p></div>
+    <div><p class="foot-h">Kontakt</p><p>${c.address.map(esc).join('<br>')}<br>${c.phone ? `<a href="tel:${esc(c.phone.replace(/\s/g, ''))}">${esc(c.phone)}</a><br>` : ''}<a href="mailto:${esc(c.email)}">${esc(c.email)}</a></p><p class="dim foot-small">Kontaktinformasjonen er et eksempel og kan endres.</p></div>
   </div>
   <div class="foot-bottom dim"><span>© <span id="year">2026</span> ${esc(p.company)}, ${esc(p.place)}</span><span class="ill foot-ill">${esc(ILL)}</span></div>
 </footer>

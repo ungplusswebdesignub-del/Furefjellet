@@ -899,7 +899,7 @@ async function main(renderer) {
       [30, 42, 1.05, c3.x + 2, 1.7, c3.z + 1, 0.21, 0],      // 2   Delområder
       [10, 70, 0.75, 2, 0.7, 0, -0.12, 0],                   // 2.5 planoversikt ovenfra (bildestripen), glir mot venstre
       [60, 34, 0.62, 1, 0.7, 0, -0.26, 0]                 // 3   Utvikling og kontakt
-    ].map((k, i) => n ? [k[0], k[1], k[2] * (i ? 0.62 : 1), k[3], k[4], k[5], 0, i ? 0.2 : 0.04] : k);
+    ].map((k, i) => n ? [k[0], k[1], i ? Math.min(k[2] * 0.62, 0.46) : k[2], i ? 1 : k[3], k[4], i ? 0 : k[5], 0, i ? 0.26 : 0.04] : k); // smal skjerm: hele modellen får plass over teksten, aldri innzoomet og avkuttet
     const curve = (a, b, c) => new THREE.CatmullRomCurve3(K.map(k => new THREE.Vector3(k[a], k[b], k[c])), false, 'catmullrom', 0.5);
     path = { a: curve(0, 1, 2), t: curve(3, 4, 5), s: curve(6, 7, 7) };
   }
@@ -931,7 +931,7 @@ async function main(renderer) {
   const pointers = new Map(); let pinch = 0, ptr = null;
   const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2();
   function zoneAt(x, y) {
-    ndc.set((x / window.innerWidth) * 2 - 1, -(y / window.innerHeight) * 2 + 1); raycaster.setFromCamera(ndc, activeCam);
+    ndc.set((x / W) * 2 - 1, -(y / H) * 2 + 1); raycaster.setFromCamera(ndc, activeCam);
     const hit = raycaster.intersectObjects(Object.values(zones).map(z => z.g), true)[0]; if (!hit) return null;
     let n = hit.object; while (n && !n.userData.zone) n = n.parent; return n ? n.userData.zone : null;
   }
@@ -941,7 +941,7 @@ async function main(renderer) {
     pointers.set(e.pointerId, [e.clientX, e.clientY]);
     if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinch = Math.hypot(a[0] - b[0], a[1] - b[1]); }
     if (e.button > 0 || e.target.closest(IGNORE)) return;
-    ptr = { x: e.clientX, y: e.clientY, moved: 0, touch: e.pointerType === 'touch' };
+    ptr = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, moved: 0, touch: e.pointerType === 'touch', dir: null };
   });
   window.addEventListener('pointermove', e => {
     if (pointers.has(e.pointerId)) pointers.set(e.pointerId, [e.clientX, e.clientY]);
@@ -954,8 +954,12 @@ async function main(renderer) {
     if (!ptr) return;
     const dx = e.clientX - ptr.x, dy = e.clientY - ptr.y; ptr.x = e.clientX; ptr.y = e.clientY; ptr.moved += Math.abs(dx) + Math.abs(dy);
     if (ptr.moved < 5) return;
+    if (ptr.touch && !freeMode()) { // vanlig scroll på mobil: loddrett sveip scroller siden, bare tydelig vannrett sveip dreier modellen
+      if (!ptr.dir) { if (ptr.moved < 10) return; ptr.dir = Math.abs(e.clientX - ptr.x0) > Math.abs(e.clientY - ptr.y0) * 1.3 ? 'h' : 'v'; }
+      if (ptr.dir !== 'h') return;
+    }
     drag.tAz -= dx * 0.28;
-    if (!ptr.touch || freeMode()) drag.tEl = clamp(drag.tEl + dy * 0.18, freeMode() ? -30 : -14, freeMode() ? 45 : 16);
+    if (!ptr.touch || freeMode()) drag.tEl = clamp(drag.tEl + dy * 0.18, freeMode() ? -20 : -14, freeMode() ? 30 : 16);
     drag.last = performance.now(); document.body.style.userSelect = 'none'; root.classList.add('grabbing'); root.classList.remove('grab');
   });
   const endPtr = e => {
@@ -1048,14 +1052,15 @@ async function main(renderer) {
 
   // ---------- Størrelse ----------
   let W = 1, H = 1;
-  function resize() {
-    W = window.innerWidth; H = window.innerHeight;
+  function resize(force) {
+    if (coarse && !force && W > 1 && canvas.clientWidth === W && Math.abs(canvas.clientHeight - H) < 160) return; // iOS-adressefeltet endrer bare høyden: ingen hopp midt i et sveip
+    W = canvas.clientWidth || window.innerWidth; H = canvas.clientHeight || window.innerHeight;
     renderer.setSize(W, H, false); composer.setSize(W, H);
     { const p = renderer.getPixelRatio() * 0.32; bloom.setSize(Math.round(W * p), Math.round(H * p)); }
     const aspect = W / H, halfH = Math.max(13, 16 / aspect), halfW = halfH * aspect; path = null;
     Object.assign(camera, { left: -halfW, right: halfW, top: halfH, bottom: -halfH }); pcam.aspect = aspect; refresh();
   }
-  window.addEventListener('resize', resize); resize();
+  window.addEventListener('resize', () => resize()); resize(true);
 
   // ---------- Projiserte markører ----------
   const pinEls = [...document.querySelectorAll('.pin')], poiEls = [...document.querySelectorAll('.poi')], pv = new THREE.Vector3();
@@ -1090,7 +1095,7 @@ async function main(renderer) {
   // og skrur skarpheten opp igjen når det er luft. Korte lastetopper (ms > 250, f.eks. fanebytte) ignoreres.
   const PR_MAX = Math.min(window.devicePixelRatio, 2), PR_MIN = Math.min(coarse ? 0.85 : 1, PR_MAX);
   let last = performance.now(), pr = renderer.getPixelRatio(), acc = 0, cnt = 0, slow = 0, fast = 0;
-  const setPR = v => { pr = v; renderer.setPixelRatio(pr); composer.setPixelRatio(pr); resize(); };
+  const setPR = v => { pr = v; renderer.setPixelRatio(pr); composer.setPixelRatio(pr); resize(true); };
   function adapt(ms) {
     if (ms > 250 || hold) return;
     acc += ms; if (++cnt < 120) return;
@@ -1111,7 +1116,7 @@ async function main(renderer) {
     mouse.cx += (mouse.x - mouse.cx) * 0.06; mouse.cy += (mouse.y - mouse.cy) * 0.06;
 
     const vGoal = goal.view ? 1 : 0; vb += (vGoal - vb) * (reduce ? 1 : 1 - Math.exp(-dt * 2.2)); if (Math.abs(vGoal - vb) < 0.0008) vb = vGoal;
-    const vs = vb * vb * (3 - 2 * vb), az = (cur.az + drag.az) * rad, el = clamp(cur.el + drag.el, lerp(4, -14, vs), 88) * rad;
+    const vs = vb * vb * (3 - 2 * vb), az = (cur.az + drag.az) * rad, el = clamp(cur.el + drag.el, lerp(20, -14, vs), lerp(70, 88, vs)) * rad; // 20–70° over horisonten: undersiden av platen vises aldri (bare fjordutsikten går ned i øyehøyde)
     camera.position.set(cur.tgt.x + Math.sin(az) * Math.cos(el) * D, cur.tgt.y + Math.sin(el) * D, cur.tgt.z + Math.cos(az) * Math.cos(el) * D);
     camera.position.x += Math.cos(az) * mouse.cx * 1.4; camera.position.z -= Math.sin(az) * mouse.cx * 1.4; camera.position.y -= mouse.cy * 0.9;
     camera.lookAt(cur.tgt); camera.zoom = cur.zoom; camera.setViewOffset(W, H, -cur.sx * W, cur.sy * H, W, H); camera.updateProjectionMatrix();

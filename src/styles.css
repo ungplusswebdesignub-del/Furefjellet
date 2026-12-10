@@ -52,7 +52,7 @@ html[data-mood=night] body::after{opacity:1}
 .ld-line span{display:block;height:100%;background:#4f6b4a;transform-origin:left;transform:scaleX(0)}
 
 /* Lerret */
-#scene{position:fixed;inset:0;width:100%;height:100%;z-index:2;pointer-events:none;display:block}
+#scene{position:fixed;top:0;left:0;width:100%;height:100vh;height:100lvh;z-index:2;pointer-events:none;display:block} /* lvh: iOS-adressefeltet endrer ikke lerretet */
 .no-webgl #scene,.no-webgl .pins{display:none}
 
 /* Topp */
@@ -401,10 +401,9 @@ html.explore .strip,html.detail .strip,html.explore .closing,html.detail .closin
 .closing-grid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:clamp(28px,4vw,64px);align-items:start}
 .closing-info{display:grid;gap:20px}
 .ex-card{padding:clamp(20px,2.4vw,30px);border:1px solid var(--line);background:rgba(233,236,231,.03)}
-.ex-card h3{font-family:var(--serif);font-stretch:64%;font-weight:300;font-size:clamp(28px,2.6vw,38px);line-height:1.05;margin:12px 0 12px}
+.ex-card h3{font-family:var(--serif);font-stretch:64%;font-weight:300;font-size:clamp(28px,2.6vw,38px);line-height:1.05;margin:0 0 12px}
 .ex-card p{color:var(--dim);font-size:15px;line-height:1.6}
 .ex-card p+p{margin-top:10px}
-.ex-tag{display:inline-block;font-size:10.5px;font-weight:600;letter-spacing:.04em;color:var(--copper);border:1px solid var(--copper);padding:2px 7px;vertical-align:middle}
 .closing .panel{margin-top:0}
 .closing textarea{resize:vertical;min-height:120px}
 ::placeholder{color:rgba(233,236,231,.38)}
@@ -462,10 +461,10 @@ html.explore .strip,html.detail .strip,html.explore .closing,html.detail .closin
   .chapter>*{pointer-events:auto}
   .hero-title{pointer-events:none}
   .chapter:not(.hero){padding-top:47svh;align-items:flex-start}
-  .chapter:not(.hero)::before{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(to bottom,rgba(18,35,42,0) 34svh,rgba(18,35,42,.9) 48svh)}
+  .chapter:not(.hero) .col{--bg:18,35,42;width:calc(100% + 2 * var(--pad));max-width:none;margin:0 calc(-1 * var(--pad));padding:72px var(--pad) 28px;background:linear-gradient(to bottom,rgba(var(--bg),0),rgba(var(--bg),.97) 64px);transition:opacity .8s ease} /* teksten glir inn over modellen som et mørkt ark med myk kant – modellen ellers alltid hel og uten slør */
+  html[data-mood=night] .chapter:not(.hero) .col{--bg:11,15,20}
   .chapter .col{position:relative;z-index:1}
   .pins,.pois{z-index:2}
-  html.explore .chapter::before,html.detail .chapter::before{opacity:0}
   .col h2{margin-bottom:18px}
   .col .lead{margin-bottom:22px}
   .hero-coords{top:76px;left:var(--pad);right:auto}
