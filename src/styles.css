@@ -234,7 +234,7 @@ html.detail .prospect{opacity:1;visibility:visible;transform:none;transition-del
 .pr-status{border:1px solid var(--copper);color:var(--copper);padding:4px 9px}
 .pr-close{width:36px;height:36px;background:none;border:1px solid var(--line);color:var(--cream);cursor:pointer;font-size:14px;transition:background .25s,color .25s}
 .pr-close:hover{background:var(--cream);color:var(--slate)}
-.pr-scroll{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:10px 22px 18px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.pr-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y;padding:10px 22px 18px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
 .pr-kicker{color:var(--copper);margin:8px 0 6px}
 .pr-name{font-family:var(--serif);font-weight:400;font-size:clamp(40px,4.4vw,60px);line-height:.95;letter-spacing:-.02em;margin-bottom:12px}
 .pr-lead{color:var(--dim);font-size:14px;margin-bottom:18px}
@@ -472,7 +472,7 @@ html.explore .strip,html.detail .strip,html.explore .closing,html.detail .closin
   .hero-foot{bottom:calc(146px + env(safe-area-inset-bottom));right:var(--pad);max-width:none} /* over ILL-merket, som står over menyen */
   .hero-lead{font-size:13px;padding:12px 14px}
   .scroll-cue{display:none}
-  .prospect{left:0;right:0;top:auto;bottom:0;width:auto;max-width:none;height:54vh;border-left:0;border-right:0;transform:translateY(30px)}
+  .prospect{left:0;right:0;top:auto;bottom:0;width:auto;max-width:none;height:54vh;height:54svh;border-left:0;border-right:0;transform:translateY(30px)}
   html.detail .prospect.min{transform:translateY(calc(100% - 62px))}
   .prospect{transition:opacity .7s ease,transform .8s var(--ease),visibility 0s .8s}
   .pr-min{display:inline-block}

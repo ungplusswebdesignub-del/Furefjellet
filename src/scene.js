@@ -969,7 +969,8 @@ async function main(renderer) {
     ptr = null;
   };
   window.addEventListener('pointerup', endPtr); window.addEventListener('pointercancel', endPtr);
-  window.addEventListener('wheel', e => { if (!freeMode() || (e.target.closest && e.target.closest('.prospect,.compare'))) return; e.preventDefault(); exZoom = clamp(exZoom * Math.exp(-e.deltaY * 0.0012), 0.45, 4); refresh(); }, { passive: false });
+  // delområde åpnet fra siden: hjulet blar (main.js lukker kortet), zoomer ikke
+  window.addEventListener('wheel', e => { if (!freeMode() || (detailId && !explore) || (e.target.closest && e.target.closest('.prospect,.compare'))) return; e.preventDefault(); exZoom = clamp(exZoom * Math.exp(-e.deltaY * 0.0012), 0.45, 4); refresh(); }, { passive: false });
   const mouse = { x: 0, y: 0, cx: 0, cy: 0 };
   if (!coarse) window.addEventListener('pointermove', e => { mouse.x = (e.clientX / window.innerWidth - 0.5) * 2; mouse.y = (e.clientY / window.innerHeight - 0.5) * 2; });
 
@@ -1067,7 +1068,7 @@ async function main(renderer) {
   const proj = (p, el, clampX) => {
     pv.copy(p); pv.y += world.position.y; pv.project(activeCam);
     let x = (pv.x * 0.5 + 0.5) * W, y = (-pv.y * 0.5 + 0.5) * H; if (clampX) { const minX = W >= 860 ? 580 : 26; x = Math.min(Math.max(x, minX), Math.max(minX, W - el.offsetWidth - 2)); y = Math.min(Math.max(y, 110), H - 60); }
-    el.style.transform = `translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,0)`;
+    el.style.transform = `translate3d(${x.toFixed(2)}px,${y.toFixed(2)}px,0)`;
   };
   // Horisontkompass fra toppen: kompassretning (0 = nord) -> punkt 60 enheter (~1,4 km) unna, i øyehøyde
   const horizon = [...document.querySelectorAll('.hz')].map(el => { const b = +el.dataset.bearing * rad; return [el, new THREE.Vector3(EYE.p.x + Math.sin(b) * 60, EYE.p.y + 0.4, EYE.p.z - Math.cos(b) * 60)]; });
@@ -1165,6 +1166,7 @@ async function main(renderer) {
     selRing.visible = !!active && vs < 0.3;
     if (active) { const z = zones[active], pulse = 1 + Math.sin(now / 420) * 0.03; selRing.position.set(z.ctr.x, 0.1 + yAt(z.ctr.x, z.ctr.z), z.ctr.z); selRing.scale.setScalar(z.r * pulse); }
 
+    activeCam.updateMatrixWorld(); // markørene projiseres med samme kameramatrise som tegnes i dette bildet (ellers ligger de ett bilde etter og hakker)
     updateMarkers(vs);
     // skyggene er statiske (sol, trær og bygg står stille): tegnes bare på nytt etter applyLight(), ellers aldri
     renderer.shadowMap.needsUpdate = shadowBusy > 0 && frames % 2 === 0; if (shadowBusy > 0) shadowBusy--;

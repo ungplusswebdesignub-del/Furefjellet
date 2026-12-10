@@ -152,7 +152,7 @@ export function page(has) {
 </footer>
 
 <!-- Delområde: sidepanel, lagvelger og solbar -->
-<aside class="prospect glass" id="prospect" aria-label="Delområde" aria-hidden="true" hidden>
+<aside class="prospect glass" id="prospect" aria-label="Delområde" aria-hidden="true" data-lenis-prevent hidden>
   <div class="pr-head">
     <span class="pr-status" id="prStatus"></span>
     <span class="pr-head-r">
@@ -203,7 +203,7 @@ export function page(has) {
   </label>
 </div>
 
-<div class="compare" id="compare" role="dialog" aria-modal="true" aria-labelledby="cmpTitle" hidden>
+<div class="compare" id="compare" data-lenis-prevent role="dialog" aria-modal="true" aria-labelledby="cmpTitle" hidden>
   <div class="cmp-inner glass">
     <div class="cmp-head"><h3 class="panel-title" id="cmpTitle">${esc(p.zones.compareTitle)}</h3><button type="button" class="pr-close" id="cmpClose" aria-label="Lukk oversikten (Esc)">✕</button></div>
     <div class="cmp-scroll"><table class="cmp-table" id="cmpTable"></table></div>

@@ -135,6 +135,11 @@ function closeZone() {
   emit('detail', null);
   lenisSync();
 }
+// Delområde åpnet fra siden: hjul/touchpad utenfor panelet lukker kortet og blar videre på siden (ikke låst fast)
+window.addEventListener('wheel', e => {
+  if (!detail || exploring || e.ctrlKey || Math.abs(e.deltaY) < Math.abs(e.deltaX) || (e.target.closest && e.target.closest('.prospect,.compare'))) return;
+  closeZone();
+}, { passive: true });
 // Mobil: felle panelet ned for å se modellen
 function setMin(on) {
   prospect.classList.toggle('min', on);
