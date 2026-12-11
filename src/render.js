@@ -84,7 +84,7 @@ export function page(has) {
     <div class="col">
       <h2 class="display lines">${lines(p.zones.title)}</h2>
       <p class="lead rv">${esc(p.zones.lead)}</p>
-      <ol class="list glass rv" id="zoneList">${ids.map(id => { const a = p.areas[id]; return `<li><button class="row" data-zone="${id}" aria-label="Åpne ${esc(a.name)}"><span class="r-num">${esc(a.stage)}</span><span class="r-name">${esc(a.name)}</span><span class="r-meta">${esc(a.units)}${/^(\d|Maks|Inntil)/.test(a.units) && !/totalt/.test(a.units) ? ' enheter' : ''}</span></button></li>`; }).join('')}</ol>
+      <ol class="list glass rv" id="zoneList">${ids.map(id => { const a = p.areas[id]; return `<li><button class="row" data-zone="${id}" aria-label="Åpne ${esc(a.name)}"><span class="r-num">${esc(a.stage)}</span><span class="r-name">${esc(a.name)}</span><span class="r-meta">${esc(a.units)}${/^(\d|Maks|Inntil)/.test(a.units) && !/totalt/.test(a.units) ? ' enheter' : ''}</span><span class="r-arrow" aria-hidden="true">→</span></button></li>`; }).join('')}</ol>
       <div class="list-tools rv"><button type="button" class="btn btn-line compare-btn" id="compareBtn">${esc(p.zones.compare)}</button><p class="hint">${esc(p.zones.hint)}</p></div>
     </div>
   </section>

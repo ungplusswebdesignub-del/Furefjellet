@@ -129,7 +129,7 @@ export default {
     title: 'Ta kontakt',
     intro: 'Fortell oss hvem du er og hva du lurer på, så svarer vi deg direkte.',
     roles: ['Nabo / nærmiljø', 'Turgåer / friluftsliv', 'Grunneier / samarbeidspartner', 'Annet'],
-    topics: ['Hele planområdet', 'Delfelt B1', 'Gårdsbarnehage BH', 'Delfelt B4', 'Delfelt B3', 'Delfelt B2 – Klyngetunet', 'Videre etapper B/T og vest', 'Natur, kyststi og friluft', 'Vei og trafikk'],
+    topics: ['Hele planområdet', 'Delfelt B1', 'Gårdsbarnehage BH', 'Delfelt B4', 'Delfelt B3', 'Delfelt B2 – Klyngetunet', 'Videre etapper mot vest', 'Natur, kyststi og friluft', 'Vei og trafikk'],
     thanks: 'Takk for henvendelsen', thanksText: 'Vi har mottatt den og svarer deg så snart vi kan.',
     // Tom: skjemaet lager en ferdig utfylt e-post i stedet. Sett f.eks. en Formspree-/Web3Forms-adresse for direkte innsending.
     formEndpoint: '',
@@ -197,9 +197,9 @@ export default {
       images: [I('/images/houses/b2-illustrasjonsplan.webp', 'Illustrasjonsplan B2'), I('/images/houses/b2-enebolig-skrent.webp', 'Enebolig i skrent'), I('/images/houses/b2-enebolig-skog.webp', 'Enebolig i skogkant'), I('/images/gallery/klyngetun-referanse.webp', 'Klyngetun, referanse', false)]
     },
     BT: {
-      name: 'Videre etapper B/T og vest', stage: 'Langsiktig', daa: '154,7 daa', fields: 'B/T, B/F/K, B01, B08–B13',
+      name: 'Videre etapper mot vest', stage: 'Langsiktig', daa: '154,7 daa', fields: 'B/T, B/F/K, B01, B08–B13',
       lead: 'Senere etapper: kombinert bolig og tjenesteyting i nord (22,4 daa) og de vestlige feltene ned mot Dalstø. Til sammen om lag 800 boliger over 20–30 år.',
-      units: 'Inntil ~800 totalt', bya: '25 % (B/T)', kote: 'Ikke fastsatt', types: 'Åpent',
+      units: 'Inntil 800 boliger totalt', bya: '25 % (B/T)', kote: 'Ikke fastsatt', types: 'Åpent',
       freedom: 'Krever egen detaljregulering. Innhold og utforming er helt åpent.',
       frame: [['Felt', 'B/T, B/F/K, B01, B08–B13'], ['Areal', 'B/T 22,4 daa, B08 43,4 daa, B09 31,5 daa'], ['Status', 'Avsatt i områdeplanen, ikke detaljregulert']],
       outdoor: [['Natur', 'Grønnstrukturen mellom feltene ligger fast'], ['Gange', 'Kyststi og turveier knyttes sammen'], ['Tjenester', 'B/T (22,4 daa) åpner for omsorgsboliger, helse, kultur/idrett eller en mulig fremtidig skole. B/F/K åpner for dagligvare/nærbutikk.']],

@@ -118,7 +118,7 @@ a:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible{
 
 /* Boligliste */
 .hint{color:var(--dim);margin-bottom:18px}
-.list{padding:0}
+.list{padding:0;list-style:none}
 .list li{border-bottom:1px solid var(--line-soft);transition:background .3s}
 .list li:last-child{border-bottom:0}
 .row{width:100%;display:grid;grid-template-columns:32px 1fr auto 22px;grid-template-areas:"n name status arrow" "n meta status arrow";gap:0 14px;align-items:center;text-align:left;background:none;border:0;padding:14px 20px;cursor:pointer;opacity:.85;transition:opacity .3s,background .3s}
@@ -373,7 +373,7 @@ html.detail .badge3d,html.explore .badge3d{top:auto;bottom:84px}
 .panel-title{font-family:var(--serif);font-size:clamp(34px,3.6vw,52px);line-height:1;letter-spacing:-.02em;margin-bottom:12px}
 .panel{margin-top:34px}
 .r-num{font-size:12px;font-weight:600;align-self:start;padding-top:10px}
-.row{grid-template-columns:86px 1fr;grid-template-areas:"n name" "n meta"}
+.row{grid-template-columns:86px 1fr 22px;grid-template-areas:"n name arrow" "n meta arrow"}
 select{width:100%;font:inherit;font-size:14px;color:var(--cream);background:var(--slate);border:1px solid var(--line);border-radius:0;padding:12px}
 select:focus{border-color:var(--cream);outline:none}
 :focus-visible{outline:2px solid var(--copper);outline-offset:2px}
@@ -503,7 +503,7 @@ html.explore .strip,html.detail .strip,html.explore .closing,html.detail .closin
   .hero-coords{display:none}
   .facts li{grid-template-columns:1fr;gap:2px;padding:12px 0}
   .stats{margin-top:0;padding-block:16px}
-  .row{grid-template-columns:72px 1fr;gap:0 10px;padding:14px 12px}
+  .row{grid-template-columns:72px 1fr 18px;gap:0 10px;padding:14px 12px}
   .r-name{font-size:27px}
   .r-status{font-size:9px;letter-spacing:.06em;padding:4px 6px}
   .pin .tip{display:none}
